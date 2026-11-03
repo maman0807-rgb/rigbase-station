@@ -383,7 +383,7 @@
         { name: 'spek_khusus',         label: 'Spek Khusus',       type: 'textarea' },
       ]},
       { section: 'C. Status', fields: [
-        { name: 'status_operasi', label: 'Status Operasi', type: 'select', options: ['Aktif','Standby','Repair','Down','Scrap'] },
+        { name: 'status_operasi', label: 'Status Operasi', type: 'select', options: ['Aktif','Standby','Down','Repair','Di Vendor','Rencana Disposal','Scrap','Dipindah'] },
         { name: 'kondisi_fisik',  label: 'Kondisi Fisik',  type: 'select', options: ['Good','Fair','Poor'] },
         { name: 'lokasi_fisik',   label: 'Lokasi Fisik',   type: 'text' },
         { name: 'running_hours',  label: 'Running Hours / KM (counter)',  type: 'number', step: '0.1', min: 0, placeholder: 'jam (HM) untuk engine/genset, kilometer (KM) untuk kendaraan' },
@@ -711,12 +711,142 @@
       Repair:  'bg-amber-100 text-amber-800',
       Down:    'bg-red-100 text-red-800',
       Scrap:   'bg-slate-200 text-slate-700',
+      'Di Vendor':        'bg-orange-100 text-orange-800',
+      'Rencana Disposal': 'bg-rose-100 text-rose-800',
+      Dipindah:           'bg-violet-100 text-violet-800',
       Good:    'bg-green-100 text-green-800',
       Fair:    'bg-amber-100 text-amber-800',
       Poor:    'bg-red-100 text-red-800',
       Permanent:     'bg-indigo-100 text-indigo-800',
       'Mobile-Backup': 'bg-purple-100 text-purple-800',
     };
+
+    // ============================================================
+    // STATUS LIFECYCLE (fase44, Equipment Cleanup Tahap 1)
+    // ============================================================
+    // Status baku. Repair dibiarkan (data lama, diperlakukan seperti Down) — keputusan Maman 2026-11-03.
+    const STATUS_OPERASI_LIST = ['Aktif', 'Standby', 'Down', 'Repair', 'Di Vendor', 'Rencana Disposal', 'Scrap', 'Dipindah'];
+    const STATUS_KET = {
+      Aktif: 'beroperasi normal', Standby: 'tidak jalan, siap pakai', Down: 'rusak, menunggu perbaikan',
+      Repair: 'dalam perbaikan (sama seperti Down)', 'Di Vendor': 'sedang di workshop vendor',
+      'Rencana Disposal': 'akan dihapus — tetap tampil di daftar aset', Scrap: 'sudah tidak dipakai/junk',
+      Dipindah: 'transfer ke fungsi/field lain',
+    };
+    // Disembunyikan di daftar Equipment secara default (toggle "Tampilkan non-aktif") — Maman 2026-11-03.
+    // Dipindah TIDAK disembunyikan: unit yang dipindah bisa saja masih aktif dipakai.
+    const STATUS_HIDDEN_DEFAULT = ['Scrap', 'Down', 'Standby'];
+    // Ikut dijadwalkan di Rencana 12 Bulan. Standby hanya kalau pm_preservasi = true (PM kalender ringan).
+    const STATUS_DIJADWALKAN = ['Aktif'];
+    const tglHariIniLokal = () => new Date().toLocaleDateString('sv-SE');  // YYYY-MM-DD zona perangkat (WIB)
+    // Alur otomatis (pinjam/kembali/penggantian) harus langsung berlaku — tanggal depan tidak dijadikan rencana
+    const tglTidakLewatHariIni = (tgl) => { const t = tglHariIniLokal(); return !tgl || tgl > t ? t : tgl; };
+
+    // Modal isian wajib saat status diubah: tanggal berlaku (boleh masa depan = rencana) + alasan.
+    // Resolve {berlaku, alasan} atau null kalau dibatalkan.
+    function mintaDetailStatus({ judul, dari, ke, jumlah = 1 }) {
+      return new Promise((resolve) => {
+        const id = '__st_' + Date.now();
+        window[id] = (ok) => {
+          if (!ok) { delete window[id]; closeModal(); resolve(null); return; }
+          const berlaku = document.getElementById(id + '-tgl').value;
+          const alasan = (document.getElementById(id + '-alasan').value || '').trim();
+          if (!berlaku) { toast('Tanggal berlaku wajib diisi.', 'warn'); return; }
+          if (!alasan) { toast('Alasan perubahan status wajib diisi.', 'warn'); return; }
+          delete window[id]; closeModal(); resolve({ berlaku, alasan });
+        };
+        openModal({
+          title: judul || 'Perubahan Status Operasi',
+          maxWidth: 'max-w-md',
+          dismissable: false,
+          body: `<div class="space-y-3 text-sm">
+            <div class="bg-slate-50 rounded-lg p-3">${jumlah > 1 ? `<b>${jumlah}</b> equipment` : ''}
+              ${dari ? `<span class="px-2 py-0.5 rounded ${STATUS_BADGES[dari] || ''}">${escapeHtml(dari)}</span> →` : ''}
+              <span class="px-2 py-0.5 rounded font-semibold ${STATUS_BADGES[ke] || ''}">${escapeHtml(ke)}</span>
+              <div class="text-xs text-slate-500 mt-1">${escapeHtml(STATUS_KET[ke] || '')}</div></div>
+            <div><label class="block font-semibold text-slate-700 mb-1">Tanggal berlaku *</label>
+              <input id="${id}-tgl" type="date" value="${tglHariIniLokal()}" class="w-full px-3 py-2 border border-slate-300 rounded-lg">
+              <p class="text-xs text-slate-500 mt-1">Tanggal di masa depan = <b>rencana</b>: status sekarang belum berubah, baru diterapkan otomatis saat tanggalnya tiba (mis. Rencana Disposal Juni 2027 → tetap dijadwalkan sampai Mei 2027).</p></div>
+            <div><label class="block font-semibold text-slate-700 mb-1">Alasan *</label>
+              <textarea id="${id}-alasan" rows="2" class="w-full px-3 py-2 border border-slate-300 rounded-lg" placeholder="mis. gardan crack, dikirim ke workshop vendor X"></textarea></div>
+          </div>`,
+          footer: `<button onclick="window['${id}'](false)" class="px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-100 text-sm font-medium">Batal</button>
+                   <button onclick="window['${id}'](true)" class="px-4 py-2 rounded-lg bg-navy hover:bg-navy-700 text-white text-sm font-semibold">Simpan Status</button>`,
+        });
+      });
+    }
+
+    // Ubah status lewat RPC ubah_status_equipment (riwayat + alasan tercatat di equipment_status_history).
+    // Return { n, rencana } — rencana=true kalau tanggal berlaku di masa depan (status belum berubah).
+    async function ubahStatusEquipment(ids, status, berlaku, alasan, sumber = 'form') {
+      const { data, error } = await state.supabase.rpc('ubah_status_equipment', {
+        p_ids: ids, p_status: status, p_berlaku: berlaku, p_alasan: alasan, p_sumber: sumber,
+      });
+      if (error) throw error;
+      return { n: data || 0, rencana: berlaku > tglHariIniLokal() };
+    }
+
+    // Riwayat status untuk banyak equipment sekaligus (termasuk rencana) → { eqId: [rows urut berlaku] }
+    async function fetchRiwayatStatus(eqIds = null) {
+      try {
+        const rows = await fetchSemuaHalaman(() => {
+          let q = state.supabase.from('equipment_status_history')
+            .select('equipment_id, status, status_lama, berlaku_mulai, alasan, sumber, diterapkan, user_name, created_at, id')
+            .order('berlaku_mulai', { ascending: true }).order('created_at', { ascending: true });
+          return eqIds ? q.in('equipment_id', eqIds) : q;
+        });
+        const out = {};
+        rows.forEach(r => { (out[r.equipment_id] = out[r.equipment_id] || []).push(r); });
+        return out;
+      } catch (e) { return {}; }  // tabel belum ada (fase44 belum dijalankan) → pakai status sekarang saja
+    }
+    // Blok "Riwayat Status" di tab History detail equipment (termasuk rencana yang belum berlaku)
+    async function renderRiwayatStatusBlock(eq, host) {
+      if (!host) return;
+      const rows = ((await fetchRiwayatStatus([eq.id]))[eq.id] || []).slice().reverse();
+      if (!rows.length) { host.innerHTML = ''; return; }
+      const sumberLbl = { form: 'Form Edit', bulk: 'Update massal', pinjam: 'Pinjaman', kembali: 'Pengembalian', penggantian: 'Penggantian', decommission: 'Decommission', terjadwal: 'Rencana', lain: 'Di luar form', backfill: 'Data lama' };
+      const badge = (s) => `<span class="px-2 py-0.5 rounded text-xs font-semibold ${STATUS_BADGES[s] || 'bg-slate-100'}">${escapeHtml(s || '-')}</span>`;
+      host.innerHTML = `
+        <details class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden" ${rows.some(r => !r.diterapkan) ? 'open' : ''}>
+          <summary class="px-4 py-3 bg-slate-50 cursor-pointer font-bold text-slate-800">🔁 Riwayat Status Operasi (${rows.length})${rows.some(r => !r.diterapkan) ? ' <span class="ml-2 text-xs font-semibold text-rose-700">ada rencana perubahan</span>' : ''}</summary>
+          <div class="overflow-x-auto"><table class="w-full text-sm">
+            <thead><tr class="bg-slate-50 text-left text-xs font-bold text-slate-600 border-b border-slate-200">
+              <th class="px-3 py-2">Berlaku</th><th class="px-3 py-2">Status</th><th class="px-3 py-2">Alasan</th><th class="px-3 py-2">Oleh</th><th class="px-3 py-2"></th>
+            </tr></thead>
+            <tbody>${rows.map(r => `
+              <tr class="border-b border-slate-100 ${!r.diterapkan ? 'bg-rose-50/50' : ''}">
+                <td class="px-3 py-2 whitespace-nowrap">${fmtDate(r.berlaku_mulai)}${!r.diterapkan ? '<div class="text-[10px] font-bold text-rose-700">RENCANA</div>' : ''}</td>
+                <td class="px-3 py-2 whitespace-nowrap">${r.status_lama ? badge(r.status_lama) + ' → ' : ''}${badge(r.status)}</td>
+                <td class="px-3 py-2 text-slate-600">${escapeHtml(r.alasan || '')}</td>
+                <td class="px-3 py-2 text-xs text-slate-500 whitespace-nowrap">${escapeHtml(r.user_name || '-')}<div>${escapeHtml(sumberLbl[r.sumber] || r.sumber || '')}</div></td>
+                <td class="px-3 py-2">${!r.diterapkan && state.profile?.role === 'admin' ? `<button onclick="batalkanRencanaStatus('${r.id}','${eq.id}')" class="text-xs text-red-600 hover:underline">Batalkan</button>` : ''}</td>
+              </tr>`).join('')}</tbody>
+          </table></div>
+        </details>`;
+    }
+    async function batalkanRencanaStatus(id, eqId) {
+      const ok = await confirmDialog({ title: 'Batalkan rencana status?', message: 'Rencana perubahan status ini dihapus dan tidak akan diterapkan.', confirmText: 'Batalkan Rencana', danger: true });
+      if (!ok) return;
+      const { error } = await state.supabase.from('equipment_status_history').delete().eq('id', id).eq('diterapkan', false);
+      if (error) { toast('Gagal: ' + error.message, 'error'); return; }
+      toast('Rencana status dibatalkan.', 'success');
+      renderRiwayatStatusBlock({ id: eqId }, document.getElementById('hist-status'));
+    }
+    window.batalkanRencanaStatus = batalkanRencanaStatus;
+
+    // Status equipment pada tanggal tertentu.
+    //   Hari ini / ke depan: status sekarang, ditimpa RENCANA (diterapkan=false) terakhir yang berlaku <= tanggal itu.
+    //   Masa lalu: baris riwayat terakhir yang berlaku <= tanggal itu (fallback status sekarang).
+    function statusPadaTanggal(eq, riwayat, tglIso) {
+      const rows = (riwayat && riwayat[eq.id]) || [];
+      let st = null;
+      if (tglIso >= tglHariIniLokal()) {
+        rows.forEach(r => { if (!r.diterapkan && r.berlaku_mulai <= tglIso) st = r.status; });
+        return st || eq.status_operasi;
+      }
+      rows.forEach(r => { if (r.diterapkan && r.berlaku_mulai <= tglIso) st = r.status; });
+      return st || eq.status_operasi;
+    }
     function statusBadge(s) {
       if (!s) return '<span class="text-slate-400">—</span>';
       const cls = STATUS_BADGES[s] || 'bg-slate-100 text-slate-700';
@@ -839,6 +969,10 @@
       // Kaidah kategori (fase42) — kalau tabel belum ada, form jalan tanpa kunci
       const k = await state.supabase.from('kategori_kaidah').select('*').eq('aktif', true).order('urutan');
       state.kategoriKaidah = k.error ? [] : (k.data || []);
+      // Rencana perubahan status (fase44) yang tanggal berlakunya sudah tiba → terapkan. Diam kalau RPC belum ada.
+      state.supabase.rpc('terapkan_status_terjadwal').then(r => {
+        if (!r.error && r.data > 0) console.info(`[status] ${r.data} rencana status diterapkan`);
+      }, () => {});
     }
 
     // Kaidah pertama (urutan terkecil) yang cocok dgn "tag nama" — sama dgn fn_kaidah_kategori di DB
@@ -1729,11 +1863,9 @@
 
       // 3. Set borrower equipment status ke Repair (kalau belum Down/Repair)
       if (borrower.status_operasi !== 'Down' && borrower.status_operasi !== 'Repair') {
-        const { error: e3 } = await state.supabase.from('equipment').update({
-          status_operasi: 'Repair',
-          updated_by: state.user.id,
-        }).eq('id', borrower_equipment_id);
-        if (e3) throw e3;
+        // Lewat RPC (fase44) supaya riwayat status + alasan tercatat
+        await ubahStatusEquipment([borrower_equipment_id], 'Repair', tglTidakLewatHariIni(loan_date),
+          `Dipinjami pengganti ${lender.tag_number}${reason ? ' — ' + reason : ''}`, 'pinjam');
       }
 
       return loan;
@@ -1761,11 +1893,8 @@
 
       // 3. Update borrower equipment status sesuai pilihan user
       if (loan.borrower_equipment_id && borrower_new_status) {
-        const { error: e3 } = await state.supabase.from('equipment').update({
-          status_operasi: borrower_new_status,
-          updated_by: state.user.id,
-        }).eq('id', loan.borrower_equipment_id);
-        if (e3) throw e3;
+        await ubahStatusEquipment([loan.borrower_equipment_id], borrower_new_status, tglTidakLewatHariIni(return_date),
+          `Pinjaman pengganti dikembalikan${return_notes ? ' — ' + return_notes : ''}`, 'kembali');
       }
     }
 
@@ -7778,7 +7907,7 @@
             <select id="filter-cat"  class="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">${catOpts}</select>
             <select id="filter-status" class="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
               <option value="">Semua Status</option>
-              ${['Aktif','Standby','Repair','Down','Scrap'].map(s => `<option value="${s}" ${state.equipmentFilters.status_operasi===s?'selected':''}>${s}</option>`).join('')}
+              ${STATUS_OPERASI_LIST.map(s => `<option value="${s}" ${state.equipmentFilters.status_operasi===s?'selected':''}>${s}</option>`).join('')}
             </select>
             <select id="filter-tipe" class="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
               <option value="">Semua Tipe</option>
@@ -7795,6 +7924,9 @@
             <div class="text-slate-500">
               ${hasActiveFilter ? '<span class="inline-flex items-center gap-1 text-safety font-semibold">● Filter aktif</span>' : '<span class="text-slate-400">Belum ada filter</span>'}
             </div>
+            <label class="ml-auto inline-flex items-center gap-1.5 text-slate-600 cursor-pointer" title="Scrap / Down / Standby disembunyikan secara default">
+              <input type="checkbox" id="toggle-nonaktif" ${state.showNonAktif ? 'checked' : ''} onchange="toggleTampilNonAktif(this.checked)" class="rounded accent-safety"> Tampilkan non-aktif
+            </label>
             <button id="btn-reset-filter" onclick="resetEquipmentFilters()"
               class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ${hasActiveFilter ? 'border-safety text-safety hover:bg-safety hover:text-white' : 'border-slate-200 text-slate-400 cursor-not-allowed'} text-xs font-semibold transition"
               ${hasActiveFilter ? '' : 'disabled'}>
@@ -7818,6 +7950,13 @@
       setTimeout(() => reloadEquipmentList(), 0); // tunda sampai elemen masuk DOM
       return div;
     }
+
+    function toggleTampilNonAktif(v) {
+      state.showNonAktif = !!v;
+      const cb = document.getElementById('toggle-nonaktif'); if (cb) cb.checked = state.showNonAktif;
+      reloadEquipmentList();
+    }
+    window.toggleTampilNonAktif = toggleTampilNonAktif;
 
     function resetEquipmentFilters() {
       const hadFilter = state.equipmentSearch || state.equipmentFilters.parent_unit_id || state.equipmentFilters.kategori_id || state.equipmentFilters.status_operasi || state.equipmentFilters.tipe_kepemilikan || state.equipmentFilters.perawatan_oleh;
@@ -7853,7 +7992,19 @@
       c.innerHTML = '<div class="text-center py-8 text-slate-400 text-sm">Memuat data…</div>';
       try {
         await fetchEquipmentList();
-        c.innerHTML = renderEquipmentTable(state.equipmentList);
+        // Default: Scrap/Down/Standby disembunyikan (fase44, Maman 2026-11-03), kecuali filter status dipilih
+        // eksplisit atau toggle "Tampilkan non-aktif" nyala. state.equipmentList ikut disaring supaya
+        // pilih-semua, bulk update & export sama persis dengan yang tampil.
+        let tersembunyi = 0;
+        if (!state.equipmentFilters.status_operasi && !state.showNonAktif) {
+          const semua = state.equipmentList;
+          state.equipmentList = semua.filter(e => !STATUS_HIDDEN_DEFAULT.includes(e.status_operasi));
+          tersembunyi = semua.length - state.equipmentList.length;
+        }
+        const infoSembunyi = tersembunyi
+          ? `<div class="mb-2 text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">🙈 ${tersembunyi} unit non-aktif (${STATUS_HIDDEN_DEFAULT.join('/')}) disembunyikan — <button onclick="toggleTampilNonAktif(true)" class="text-navy font-semibold hover:underline">Tampilkan</button></div>`
+          : (state.showNonAktif && !state.equipmentFilters.status_operasi ? `<div class="mb-2 text-xs text-slate-500">Menampilkan termasuk unit non-aktif — <button onclick="toggleTampilNonAktif(false)" class="text-navy font-semibold hover:underline">Sembunyikan lagi</button></div>` : '');
+        c.innerHTML = infoSembunyi + renderEquipmentTable(state.equipmentList);
       } catch (err) {
         c.innerHTML = `<div class="bg-red-50 border border-red-200 rounded-lg p-4 text-red-700 text-sm">Gagal load: ${escapeHtml(err.message)}</div>`;
       }
@@ -8062,12 +8213,17 @@
               <label class="block text-sm font-semibold text-slate-700 mb-1">Status Operasi Baru *</label>
               <select name="status" required class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
                 <option value="">— pilih —</option>
-                ${['Aktif','Standby','Repair','Down','Scrap'].map(s => `<option value="${s}">${s}</option>`).join('')}
+                ${STATUS_OPERASI_LIST.map(s => `<option value="${s}">${s}</option>`).join('')}
               </select>
             </div>
             <div>
-              <label class="block text-sm font-semibold text-slate-700 mb-1">Catatan (opsional)</label>
-              <textarea name="notes" rows="2" placeholder="contoh: Annual inspection — semua Aktif" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"></textarea>
+              <label class="block text-sm font-semibold text-slate-700 mb-1">Tanggal berlaku *</label>
+              <input type="date" name="berlaku" required value="${tglHariIniLokal()}" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+              <p class="text-xs text-slate-500 mt-1">Tanggal di masa depan = rencana (status sekarang belum berubah sampai tanggal itu).</p>
+            </div>
+            <div>
+              <label class="block text-sm font-semibold text-slate-700 mb-1">Alasan *</label>
+              <textarea name="notes" rows="2" required placeholder="contoh: Annual inspection — semua Aktif" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"></textarea>
             </div>
           </form>
         `,
@@ -8082,20 +8238,20 @@
     async function submitBulkStatus() {
       const form = document.getElementById('bulk-status-form');
       const status = form.elements.status.value;
-      const notes = form.elements.notes.value;
+      const notes = (form.elements.notes.value || '').trim();
+      const berlaku = form.elements.berlaku.value;
       if (!status) { toast('Pilih status dulu.', 'warn'); return; }
+      if (!berlaku) { toast('Tanggal berlaku wajib diisi.', 'warn'); return; }
+      if (!notes) { toast('Alasan wajib diisi.', 'warn'); return; }
       const ids = Array.from(state.selectedEquipmentIds);
       if (window.__bulkStatusSaving) return;
       window.__bulkStatusSaving = true;
       const bulkBtn = document.getElementById('bulk-status-submit-btn');
       if (bulkBtn) { bulkBtn.disabled = true; bulkBtn.textContent = 'Memproses…'; }
       try {
-        const { error } = await state.supabase.from('equipment').update({
-          status_operasi: status, updated_by: state.user.id,
-        }).in('id', ids);
-        if (error) throw error;
-        logActivity('bulk_status_updated', 'equipment', null, `${ids.length} equipment → ${status}`, { count: ids.length, new_status: status, notes });
-        toast(`✅ ${ids.length} equipment di-update jadi ${status}.`, 'success');
+        const r = await ubahStatusEquipment(ids, status, berlaku, notes, 'bulk');
+        logActivity('bulk_status_updated', 'equipment', null, `${ids.length} equipment → ${status}`, { count: ids.length, new_status: status, notes, berlaku, ids, rencana: r.rencana });
+        toast(r.rencana ? `🗓 ${ids.length} equipment: status ${status} direncanakan berlaku ${fmtDate(berlaku)}.` : `✅ ${r.n} equipment di-update jadi ${status}.`, 'success');
         sendTelegramAlert(
           `🔧 <b>Bulk Update Status</b>\n` +
           `${ids.length} equipment → status <b>${status}</b>\n` +
@@ -11633,8 +11789,11 @@
         events.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
         window.__hist = { eq, events };
-        window.__histHost = container;
+        // Riwayat status (fase44) di blok sendiri di atas timeline — paintHistoryTab cuma repaint #hist-main
+        container.innerHTML = '<div id="hist-status" class="mb-4"></div><div id="hist-main"></div>';
+        window.__histHost = container.querySelector('#hist-main');
         paintHistoryTab();
+        renderRiwayatStatusBlock(eq, container.querySelector('#hist-status'));
       } catch (err) {
         container.innerHTML = `<div class="bg-red-50 text-red-700 p-3 rounded">Gagal load: ${escapeHtml(err.message)}</div>`;
       }
@@ -12065,6 +12224,17 @@
       if (typeof window.__persistSpecBuffer === 'function') window.__persistSpecBuffer();
       payload.spec_data = window.__specDataBuffer || {};
 
+      // Status berubah → wajib tanggal berlaku + alasan (fase44). Status TIDAK ikut payload update biasa,
+      // tapi lewat RPC ubah_status_equipment supaya riwayatnya tercatat (tanggal depan = rencana).
+      let statusBaru = null, statusInfo = null;
+      const statusLama = isEdit ? window.__currentEq?.status_operasi : null;
+      if (isEdit && window.__currentEq && payload.status_operasi && payload.status_operasi !== statusLama) {
+        statusInfo = await mintaDetailStatus({ dari: statusLama, ke: payload.status_operasi });
+        if (!statusInfo) return;  // dibatalkan → tidak ada yang disimpan
+        statusBaru = payload.status_operasi;
+        payload.status_operasi = statusLama;
+      }
+
       const submitBtn = form.querySelector('button[type=submit]');
       submitBtn.disabled = true;
       const originalLabel = submitBtn.innerHTML;
@@ -12075,7 +12245,15 @@
         const prevEq = isEdit ? window.__currentEq : null;
         if (isEdit) {
           saved = await updateEquipment(state.currentEquipmentId, payload);
-          toast('Equipment berhasil di-update.', 'success');
+          if (statusBaru) {
+            const r = await ubahStatusEquipment([saved.id], statusBaru, statusInfo.berlaku, statusInfo.alasan, 'form');
+            if (!r.rencana) saved.status_operasi = statusBaru;
+            toast(r.rencana
+              ? `Data tersimpan. Status ${statusBaru} DIRENCANAKAN berlaku ${fmtDate(statusInfo.berlaku)} — sampai tanggal itu status tetap ${statusLama}.`
+              : 'Equipment berhasil di-update (status + riwayat tercatat).', 'success');
+          } else {
+            toast('Equipment berhasil di-update.', 'success');
+          }
         } else {
           saved = await createEquipment(payload);
           toast('Equipment baru berhasil dibuat.', 'success');
@@ -12087,6 +12265,7 @@
           Object.keys(payload).forEach(k => {
             if (prevEq[k] !== saved[k]) changes[k] = { from: prevEq[k], to: saved[k] };
           });
+          if (statusBaru) changes.status_operasi = { from: statusLama, to: statusBaru, berlaku: statusInfo.berlaku, alasan: statusInfo.alasan };
           logActivity('updated', 'equipment', saved.id, saved.tag_number, { changes });
         } else if (!isEdit) {
           logActivity('created', 'equipment', saved.id, saved.tag_number, {
@@ -12536,20 +12715,24 @@
         // 1. Update equipment lama
         const { error: e1 } = await state.supabase.from('equipment').update({
           assigned_unit_id: independentUnitId,
-          status_operasi: old_status,
           tipe_kepemilikan: 'Mobile-Backup',
           updated_by: state.user.id,
         }).eq('id', oldEquipmentId);
         if (e1) throw new Error('Update equipment lama gagal: ' + e1.message);
+        await ubahStatusEquipment([oldEquipmentId], old_status, tglTidakLewatHariIni(replace_date),
+          `Diganti oleh ${newEq.tag_number}${reason ? ' — ' + reason : ''}`, 'penggantian');
 
         // 2. Update equipment baru
         const { error: e2 } = await state.supabase.from('equipment').update({
           assigned_unit_id: oldUnitId,
-          status_operasi: 'Aktif',
           tipe_kepemilikan: 'Permanent',
           updated_by: state.user.id,
         }).eq('id', newId);
         if (e2) throw new Error('Update equipment baru gagal: ' + e2.message);
+        if (newEq.status_operasi !== 'Aktif') {
+          await ubahStatusEquipment([newId], 'Aktif', tglTidakLewatHariIni(replace_date),
+            `Menggantikan ${oldEq?.tag_number || 'equipment lama'} di ${oldUnitName}${reason ? ' — ' + reason : ''}`, 'penggantian');
+        }
 
         // 3. Mutation log untuk equipment lama
         const reasonOld = `[Penggantian] Diganti oleh ${newEq.tag_number}. Status → ${old_status}.${reason ? ' — ' + reason : ''}`.trim();
@@ -21304,7 +21487,8 @@
         if (eventId) {
           loadExistingDowntimePhotos(eventId);
         } else if (window.__hist && window.__histHost) {
-          renderHistoryTab(window.__hist.eq, window.__histHost);
+          const hh = window.__histHost;
+          renderHistoryTab(window.__hist.eq, hh.id === 'hist-main' && hh.parentElement ? hh.parentElement : hh);
         }
       } catch (e) { toast('Gagal simpan: ' + e.message, 'error'); }
     }
@@ -21881,7 +22065,6 @@
     // (Logbook "Isi HM" + RH Laporan Harian), bukan 30 hari / 1 PM berikutnya seperti proyeksi biasa.
     // Unit Standby/Scrap/Decommissioned tidak dijadwalkan (Maman 2026-10-30: patokan status saja).
     // ============================================================
-    const PLAN_EXCLUDED_STATUS = ['Standby', 'Scrap'];
     const PLAN_EXCLUDED_ASET = ['STANDBY', 'DECOMMISSIONED'];
     const PLAN_KINDS = ['PM3', 'PM4', 'PM5', 'PM6', 'PM', 'TOH', 'GOH', 'SERT'];
     const PLAN_KIND_LABEL = { PM3: 'PM3', PM4: 'PM4', PM5: 'PM5', PM6: 'PM6', PM: 'PM lain', TOH: 'TOH', GOH: 'GOH', SERT: 'SKPI/COC' };
@@ -22059,12 +22242,26 @@
     // Perhitungan kegiatan terjadwal 12 bulan (PM/TOH/GOH) — dipakai Rencana 12 Bulan DAN
     // Realisasi PM (rencana bulanan yang dikunci), supaya dua-duanya selalu sama persis.
     async function hitungKegiatanRencana(unitId) {
-      const { data: eqs, error } = await state.supabase.from('equipment').select(
-        'id, tag_number, nama_equipment, assigned_unit_id, kategori_id, status_operasi, status_aset, ' +
+      const kolomSelectEq = 'id, tag_number, nama_equipment, assigned_unit_id, kategori_id, status_operasi, status_aset, ' +
         'running_hours, pm_type, pm_interval_hours, pm_interval_months, pm_max_interval_days, ' +
         'last_pm_hours, last_pm_date, pm_cycle_count, toh_interval_hours, last_toh_hours, ' +
-        'goh_interval_hours, last_goh_hours, follow_parent_hm, parent_equipment_id, perawatan_oleh');
+        'goh_interval_hours, last_goh_hours, follow_parent_hm, parent_equipment_id, perawatan_oleh';
+      // pm_preservasi baru ada setelah fase44 — kalau belum dijalankan, ambil tanpa kolom itu
+      let { data: eqs, error } = await state.supabase.from('equipment').select(kolomSelectEq + ', pm_preservasi');
+      if (error) ({ data: eqs, error } = await state.supabase.from('equipment').select(kolomSelectEq));
       if (error) throw error;
+      const riwayat = await fetchRiwayatStatus();
+      // Dijadwalkan pada tanggal itu? Aktif selalu; Standby hanya kalau pm_preservasi (PM kalender ringan).
+      // Down/Repair/Di Vendor/Rencana Disposal/Scrap/Dipindah ditahan (fase44, Maman 2026-11-03: Down ikut spec).
+      const dijadwalkanPada = (eq, tgl) => {
+        const st = statusPadaTanggal(eq, riwayat, tgl);
+        return STATUS_DIJADWALKAN.includes(st) || (st === 'Standby' && eq.pm_preservasi);
+      };
+      const hariIni = tglHariIniLokal();
+      const akhirHorizon = new Date(Date.now() + 365 * 86400000).toLocaleDateString('sv-SE');
+      // Pernah dijadwalkan dalam 12 bulan (status sekarang ATAU rencana status ke depan)?
+      const adaJendelaJadwal = (eq) => dijadwalkanPada(eq, hariIni)
+        || (riwayat[eq.id] || []).some(r => !r.diterapkan && r.berlaku_mulai <= akhirHorizon && (STATUS_DIJADWALKAN.includes(r.status) || (r.status === 'Standby' && eq.pm_preservasi)));
       const rates = await fetchUsageRates(180, new Set((eqs || []).filter(e => e.pm_type === 'km').map(e => e.id)));
       // Median kecepatan asli per kategori (dipakai sebagai asumsi unit sekategori yang datanya kurang)
       const perKat = {};
@@ -22103,7 +22300,7 @@
         const punyaJadwal = ['hours', 'km', 'time'].includes(eq.pm_type) && (Number(eq.pm_interval_hours) > 0 || Number(eq.pm_max_interval_days) > 0 || Number(eq.pm_interval_months) > 0 || Number(eq.toh_interval_hours) > 0 || Number(eq.goh_interval_hours) > 0);
         if (!punyaJadwal) return;
         if (eq.perawatan_oleh === 'USER') return;   // dirawat User → bukan kegiatan RAM (fase48)
-        if (PLAN_EXCLUDED_STATUS.includes(eq.status_operasi) || PLAN_EXCLUDED_ASET.includes(eq.status_aset)) { dikecualikan.push(eq); return; }
+        if (PLAN_EXCLUDED_ASET.includes(eq.status_aset) || !adaJendelaJadwal(eq)) { dikecualikan.push(eq); return; }
 
         // Sumber kecepatan: data asli → ikut HM induk → asumsi kategori (hanya kalau HM sudah pernah terisi)
         let rate = 0, sumber = null, info = '';
@@ -22117,8 +22314,20 @@
         }
         else if (eq.pm_type === 'time') { sumber = 'waktu'; info = 'jadwal kalender'; }
 
-        const list = proyeksiKegiatanEquipment(eq, rate, catNextByEqId[eq.id]);
+        // Standby + pm_preservasi: PM kalender ringan saja (interval bulan/hari, default 3 bulan), bukan PM berbasis HM
+        const preservasi = eq.status_operasi === 'Standby' && eq.pm_preservasi;
+        let list = preservasi
+          ? proyeksiKegiatanEquipment({ ...eq, pm_type: 'time', toh_interval_hours: null, goh_interval_hours: null, pm_interval_months: Number(eq.pm_interval_months) || 3 }, 0, null)
+              .map(k => ({ ...k, catatan: ['preservasi (Standby)', k.catatan].filter(Boolean).join(', ') }))
+          : proyeksiKegiatanEquipment(eq, rate, catNextByEqId[eq.id]);
+        if (preservasi) { sumber = 'waktu'; info = 'PM preservasi (Standby)'; }
         if (!list.length && !sumber) { belumBisa.push(eq); return; }
+        // Status pada tanggal kegiatan (rencana status ke depan ikut dihitung). Overdue = jatuh tempo hari ini.
+        list = list.filter(k => dijadwalkanPada(eq, k.date < hariIni ? hariIni : k.date));
+        // Tanpa pewarisan otomatis (anak ikut statusnya sendiri) — cukup diberi tanda kalau induknya non-aktif
+        const induk = eq.parent_equipment_id ? eqById[eq.parent_equipment_id] : null;
+        const catatanInduk = induk && !STATUS_DIJADWALKAN.includes(induk.status_operasi) ? `induk ${induk.tag_number} ${induk.status_operasi}` : null;
+        if (catatanInduk) list = list.map(k => ({ ...k, catatan: [k.catatan, catatanInduk].filter(Boolean).join(', ') }));
         const unitName = getParentUnitName(eq.assigned_unit_id);
         const satuan = eq.pm_type === 'km' ? 'km' : 'jam';
         list.forEach(k => kegiatan.push({ ...k, eq, unitName, sumber, rate, info, satuan }));
@@ -22255,10 +22464,14 @@
           </table></div>
         </details>`;
 
+      // "X unit tidak dijadwalkan: Scrap a, Down b, Di Vendor c, Standby d" (spec Tahap 6.1)
+      const perStatus = {};
+      dikecualikan.forEach(e => { const k = e.status_aset === 'DECOMMISSIONED' ? 'Decommissioned' : e.status_aset === 'STANDBY' && e.status_operasi === 'Aktif' ? 'Aset STANDBY' : (e.status_operasi || '-'); perStatus[k] = (perStatus[k] || 0) + 1; });
+      const ringkasStatus = Object.entries(perStatus).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');
       const daftarTag = (arr, ket) => arr.length ? arr.map(e => `<span class="inline-block px-2 py-0.5 m-0.5 rounded bg-slate-100 text-xs font-mono" title="${escapeAttr((e.nama_equipment || '') + (ket ? ' — ' + ket(e) : ''))}">${escapeHtml(e.tag_number)}</span>`).join('') : '<span class="text-xs text-slate-400">Tidak ada</span>';
       const infoLain = `
         <details class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-          <summary class="px-4 py-3 bg-slate-50 cursor-pointer font-bold text-slate-800">⛔ Tidak dijadwalkan — status Standby/Scrap/Decommissioned (${dikecualikan.length})</summary>
+          <summary class="px-4 py-3 bg-slate-50 cursor-pointer font-bold text-slate-800">⛔ Tidak dijadwalkan — status non-aktif (${dikecualikan.length})${ringkasStatus ? ` <span class="text-xs font-normal text-slate-500">· ${escapeHtml(ringkasStatus)}</span>` : ''}</summary>
           <div class="p-3">${daftarTag(dikecualikan, e => `${e.status_operasi || '-'} / ${e.status_aset || '-'}`)}</div>
         </details>
         <details class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
@@ -22289,7 +22502,7 @@
           <div class="bg-white rounded-xl border border-amber-300 p-4 text-center">
             <div class="text-3xl font-extrabold text-amber-700">${dikecualikan.length + belumBisa.length}</div>
             <div class="text-xs font-semibold text-amber-700 mt-1">⛔ TIDAK DIJADWALKAN</div>
-            <div class="text-[10px] text-slate-500">${dikecualikan.length} status · ${belumBisa.length} belum ada HM</div>
+            <div class="text-[10px] text-slate-500">${ringkasStatus || '0 status'} · ${belumBisa.length} belum ada HM</div>
           </div>
         </div>`;
       const note = `
@@ -22297,6 +22510,7 @@
           💡 <b>Cara hitung:</b> kecepatan pemakaian = tren bacaan HM/KM <b>6 bulan terakhir</b> (Logbook Isi HM + RH Laporan Harian, min. 3 bacaan dalam ≥14 hari).
           Tiap PM dihitung berurutan selama 12 bulan dengan tingkat sesuai siklus (PM3/PM4/PM5/PM6/GOH; Genset Cat C7.1 ikut jadwal Trakindo), dan batas hari (<i>pm_max_interval_days</i>) dipakai kalau lebih cepat dari HM.
           TOH/GOH dari interval jam. PM yang sudah lewat dijadwalkan bulan ini. Unit 🔗 ikut kecepatan HM induknya. Biaya tidak dihitung di sini.
+          <br>Yang dijadwalkan hanya unit berstatus <b>Aktif</b> pada tanggal kegiatan (rencana perubahan status ikut dihitung) dan Standby yang diberi tanda <b>PM preservasi</b>. Down/Repair/Di Vendor/Rencana Disposal/Scrap/Dipindah ditahan.
         </div>`;
       return kpi + '<div class="mt-4"></div>' + tabelRekap + '<div class="mt-4"></div>' + daftarBulan
         + '<div class="mt-4 space-y-3">' + tabelPerEq + infoLain + '</div><div class="mt-4"></div>' + note;
