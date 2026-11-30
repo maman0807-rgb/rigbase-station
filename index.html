@@ -18182,12 +18182,11 @@
               ${draftCount ? `<p class="text-xs text-amber-600 font-semibold mt-0.5">⚠️ ${draftCount} laporan draft menunggu review</p>` : ''}
             </div>
             <div class="flex gap-2 flex-wrap">
-              <!-- Tombol "📋 Tempel Laporan" (paste manual) disembunyikan 2026-10-08 -- Maman pilih
-                   balik ke alur bot Telegram otomatis (telegram-laporan-webhook Edge Function,
-                   lihat docs/LAPORAN_HARIAN_V2.md "Opsi B"). Fungsi lhOpenTempel()/lhv2Baca()/
-                   lhv2BuatDraft() SENGAJA DIBIARKAN ADA (bukan dihapus) -- parser yang sama dipakai
-                   bareng Edge Function itu, dan ini masih bisa jadi jalur manual darurat kalau
-                   bot/Telegram lagi bermasalah. Panggil lhOpenTempel() dari console kalau perlu. -->
+              <!-- Tombol "📋 Tempel Laporan" dimunculkan lagi 2026-11-30: langganan Railway (n8n + WAHA)
+                   dihentikan Maman, jadi bot Telegram /laporan tidak jalan -- laporan dari grup Telegram
+                   ditempel manual di sini (parser sama: js/laporan_harian_v2.js). Sempat disembunyikan
+                   2026-10-08 waktu alur bot dipakai. -->
+              <button onclick="lhOpenTempel()" class="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700">📋 Tempel Laporan</button>
               <button onclick="lhStartCreate()" class="px-4 py-2 rounded-lg bg-navy text-white text-sm font-semibold hover:bg-navy/90">+ Buat Laporan Manual</button>
             </div>
           </div>
