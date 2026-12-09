@@ -19405,6 +19405,154 @@
     }
     window.lhDeleteReport = lhDeleteReport;
 
+    // ============================================================
+    // LAPORAN HARIAN → PM SELESAI (2026-12-09)
+    // PM yang dilaporkan Selesai di Laporan Harian dulu sering TIDAK dicatat lewat tombol PM Selesai
+    // (±17 sejak Okt 2026) → PM terakhir equipment tidak ter-update. Setelah Simpan Final, PM Selesai
+    // di laporan ditawarkan untuk dicatat (admin centang, bisa ubah level/HM). Langkahnya sama dengan
+    // savePMDone()/savePMWaktuDone(): downtime_events 'pm' + PM terakhir & siklus + Logbook.
+    // KALAU LOGIKA TOMBOL PM SELESAI BERUBAH, SAMAKAN JUGA lhCatatPMDariLaporan() DI BAWAH.
+    // Tidak ikut: unit Cat C7.1 (jalur level Trakindo sendiri), unit tanpa jadwal PM (PLO/kosong),
+    // PM yang sudah tercatat ±3 hari, dan PM yang lebih lama dari PM terakhir di sistem.
+    // ============================================================
+    function lhEntryPMSelesai(e) {
+      if (!e.equipment_id) return false;
+      const isPM = e.jenis === 'PM' || e.status_kerja === 'PM';
+      const selesai = e.tipe_v2 ? e.status_v2 === 'Selesai' : Number(e.progress_pct) === 100;
+      return isPM && selesai;
+    }
+
+    async function lhTawarkanCatatPM(entries, tanggalLaporan, laporanId) {
+      const ids = [...new Set(entries.map(e => e.equipment_id))];
+      const [{ data: eqs, error }, { data: evs }] = await Promise.all([
+        state.supabase.from('equipment').select('id, tag_number, nama_equipment, assigned_unit_id, running_hours, pm_type, pm_interval_hours, pm_max_interval_days, pm_interval_months, last_pm_hours, last_pm_date, pm_cycle_count, goh_interval_hours').in('id', ids),
+        state.supabase.from('downtime_events').select('equipment_id, start_at').eq('category', 'pm').in('equipment_id', ids),
+      ]);
+      if (error) throw error;
+      const eqById = Object.fromEntries((eqs || []).map(e => [e.id, e]));
+      const DAY = 86400000;
+      const cycleTambahan = {};   // >1 PM utk equipment yg sama di satu laporan → siklus berurutan
+      const daftar = entries.map((e, i) => {
+        const eq = eqById[e.equipment_id];
+        const tgl = e.selesai_pekerjaan || tanggalLaporan;
+        const basis = eq?.pm_type === 'time' ? 'time' : eq?.pm_type === 'km' ? 'km' : eq?.pm_type === 'hours' ? 'hours' : null;
+        let lewat = null;
+        if (!eq) lewat = 'equipment tidak ditemukan';
+        else if (CAT_C71_PM_TAGS.includes(eq.tag_number)) lewat = 'Cat C7.1 — catat lewat tombol PM Cat (level Trakindo) di detail equipment';
+        else if (!basis) lewat = `tidak punya jadwal PM (${eq.pm_type || 'kosong'})`;
+        else if ((evs || []).some(d => d.equipment_id === eq.id && Math.abs(Date.parse(tglWIB(d.start_at)) - Date.parse(tgl)) <= 3 * DAY)) lewat = 'sudah dicatat PM Selesai (±3 hari)';
+        else if (eq.last_pm_date && tgl < eq.last_pm_date) lewat = `PM terakhir di sistem lebih baru (${fmtDate(eq.last_pm_date)})`;
+        const rhLap = e.rh !== '' && e.rh != null && !isNaN(Number(e.rh)) && (!e.meter_tipe || (e.meter_tipe === 'KM') === (basis === 'km')) ? Number(e.rh) : null;
+        const n = (Number(eq?.pm_cycle_count) || 0) + 1 + (cycleTambahan[e.equipment_id] || 0);
+        if (!lewat) cycleTambahan[e.equipment_id] = (cycleTambahan[e.equipment_id] || 0) + 1;
+        const t = getPMTypeByCycle(n);
+        const level = basis === 'time' ? 'PM' : (t === 'GOH' && eq?.goh_interval_hours) ? 'PM3' : t;
+        return { i, e, eq, tgl, basis, lewat, level, hm: basis === 'time' ? null : (rhLap ?? Number(eq?.running_hours || 0)), hmDariLaporan: rhLap != null };
+      });
+      window.__lhPmTawar = { daftar, tanggalLaporan, laporanId };
+      const bisa = daftar.filter(x => !x.lewat);
+      if (!bisa.length) return;   // semua sudah tercatat / tidak relevan → tidak perlu mengganggu admin
+      const inp = 'border border-slate-300 rounded px-1.5 py-0.5 text-xs';
+      openModal({
+        title: '🔧 Catat PM dari Laporan Harian?',
+        maxWidth: 'max-w-4xl',
+        dismissable: false,
+        body: `
+          <div class="space-y-3">
+            <p class="text-sm text-slate-600">Laporan <b>${fmtDate(tanggalLaporan)}</b> berisi PM yang sudah <b>Selesai</b>. Centang yang mau dicatat sebagai <b>PM Selesai</b> — PM terakhir & siklus PM equipment ikut ter-update (sama seperti tombol PM Selesai), dan masuk Realisasi PM.</p>
+            <div class="overflow-x-auto"><table class="w-full text-sm">
+              <thead><tr class="text-left text-xs font-bold text-slate-600 border-b border-slate-200">
+                <th class="px-2 py-2 w-8"></th><th class="px-2 py-2">Equipment</th><th class="px-2 py-2">Tanggal PM</th><th class="px-2 py-2">Level</th><th class="px-2 py-2">HM/KM saat PM</th></tr></thead>
+              <tbody>${daftar.map(x => x.lewat ? `
+                <tr class="border-b border-slate-100 text-slate-400">
+                  <td class="px-2 py-2">—</td>
+                  <td class="px-2 py-2"><span class="font-mono">${escapeHtml(x.eq?.tag_number || x.e.judul_lapor || '')}</span></td>
+                  <td class="px-2 py-2 text-xs" colspan="3">dilewati: ${escapeHtml(x.lewat)}</td>
+                </tr>` : `
+                <tr class="border-b border-slate-100">
+                  <td class="px-2 py-2"><input type="checkbox" id="lhpm-cek-${x.i}" checked class="w-4 h-4"></td>
+                  <td class="px-2 py-2"><div class="font-mono font-bold text-navy">${escapeHtml(x.eq.tag_number)}</div><div class="text-xs text-slate-500">${escapeHtml(x.eq.nama_equipment || '')}</div></td>
+                  <td class="px-2 py-2"><input type="date" id="lhpm-tgl-${x.i}" value="${x.tgl}" max="${new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Jakarta' })}" class="${inp}"></td>
+                  <td class="px-2 py-2">${x.basis === 'time' ? '<span class="text-xs text-slate-600">PM waktu</span>'
+                    : `<select id="lhpm-lvl-${x.i}" class="${inp}">${['PM3', 'PM4', 'PM5', 'PM6'].map(l => `<option ${l === x.level ? 'selected' : ''}>${l}</option>`).join('')}</select>`}</td>
+                  <td class="px-2 py-2">${x.basis === 'time' ? '<span class="text-xs text-slate-400">— (basis waktu)</span>'
+                    : `<input type="number" step="0.1" min="0" id="lhpm-hm-${x.i}" value="${x.hm}" class="${inp} w-28"> <span class="text-xs text-slate-500">${x.basis === 'km' ? 'KM' : 'HM'}</span>
+                       ${x.hmDariLaporan ? '' : '<div class="text-[10px] text-amber-700">⚠️ HM tidak ada di laporan — ini HM sistem sekarang, koreksi kalau beda</div>'}`}</td>
+                </tr>`).join('')}</tbody>
+            </table></div>
+            <p class="text-[11px] text-slate-400">Level dihitung dari siklus PM (sama dengan tombol PM Selesai). Yang tidak dicentang tidak dicatat — bisa dicatat nanti lewat tombol PM Selesai.</p>
+          </div>`,
+        footer: `<button onclick="closeModal()" class="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-sm">Lewati</button>
+                 <button id="lhpm-btn" onclick="lhSimpanPMDariLaporan()" class="px-4 py-2 rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-semibold">✅ Catat PM yang dicentang</button>`,
+      });
+    }
+
+    async function lhCatatPMDariLaporan({ eq, tgl, basis, level, hm, laporanTgl }) {
+      const unitName = eq.assigned_unit_id ? getParentUnitName(eq.assigned_unit_id) : null;
+      const maxHari = Number(eq.pm_max_interval_days) || (Number(eq.pm_interval_months) ? Math.round(Number(eq.pm_interval_months) * 30.44) : 0);
+      const asal = `(dari Laporan Harian ${fmtDate(laporanTgl)})`;
+      const satuan = basis === 'km' ? 'KM' : 'HM';
+      // Format notes SAMA dengan tombol PM Selesai — dibaca parsePmSelesai() (Realisasi PM) & Riwayat
+      const notes = basis === 'time' ? `PM waktu (tiap ${maxHari} hari) selesai. ${asal}` : `${level} ${hm} ${satuan} selesai. ${asal}`;
+      const startIso = new Date(tgl + 'T08:00:00+07:00').toISOString();
+      const { error: dtErr } = await state.supabase.from('downtime_events').insert({
+        equipment_id: eq.id, equipment_tag: eq.tag_number, equipment_name: eq.nama_equipment,
+        unit_id: eq.assigned_unit_id || null, unit_name: unitName, category: 'pm',
+        start_at: startIso, end_at: startIso, notes,
+        created_by: state.user?.id || null, created_by_name: state.profile?.full_name || state.profile?.email || '',
+      });
+      if (dtErr) throw dtErr;
+      // PM terakhir + siklus. running_hours TIDAK diubah di sini — RH dari laporan sudah disinkron
+      // oleh Simpan Final; HM yang dikoreksi admin di sini hanya jadi patokan PM terakhir.
+      const { data: cur } = await state.supabase.from('equipment').select('pm_cycle_count, last_pm_date').eq('id', eq.id).maybeSingle();
+      if (cur?.last_pm_date && tgl < cur.last_pm_date) return;   // jangan timpa PM terakhir yang lebih baru
+      const upd = { last_pm_date: tgl, pm_cycle_count: (Number(cur?.pm_cycle_count) || 0) + 1 };
+      if (basis !== 'time') upd.last_pm_hours = hm;
+      const { error: eqErr } = await state.supabase.from('equipment').update(upd).eq('id', eq.id);
+      if (eqErr) throw eqErr;
+      try {
+        await state.supabase.from('logbook').insert({
+          equipment_id: eq.id, equipment_name: eq.nama_equipment,
+          reporter_id: state.user?.id || null, reporter_name: state.profile?.full_name || state.profile?.email || '',
+          reporter_role: 'mekanik', shift_hours: 0, condition: 'baik', temuan: null, status: 'approved',
+          data: { kind: 'pm', ...(basis === 'time' ? { pmBasis: 'time' } : {}), date: startIso,
+                  hmBefore: Number(eq.running_hours || 0), hmSaatIni: basis === 'time' ? Number(eq.running_hours || 0) : hm,
+                  findings: asal, source: 'eramhoist_laporan_harian' },
+        });
+      } catch (lbErr) { console.warn('Insert logbook gagal (non-fatal):', lbErr.message); }
+    }
+
+    window.lhSimpanPMDariLaporan = async () => {
+      const ctx = window.__lhPmTawar;
+      if (!ctx || window.__lhPmSaving) return;
+      const pilih = [];
+      for (const x of ctx.daftar) {
+        if (x.lewat || !document.getElementById(`lhpm-cek-${x.i}`)?.checked) continue;
+        const tgl = document.getElementById(`lhpm-tgl-${x.i}`)?.value || x.tgl;
+        const level = x.basis === 'time' ? 'PM' : (document.getElementById(`lhpm-lvl-${x.i}`)?.value || x.level);
+        const hm = x.basis === 'time' ? null : parseFloat(document.getElementById(`lhpm-hm-${x.i}`)?.value);
+        if (x.basis !== 'time' && (hm == null || isNaN(hm) || hm < 0)) { toast(`Isi HM/KM saat PM untuk ${x.eq.tag_number}.`, 'warn'); return; }
+        pilih.push({ ...x, tgl, level, hm, laporanTgl: ctx.tanggalLaporan });
+      }
+      if (!pilih.length) { closeModal(); return; }
+      window.__lhPmSaving = true;
+      const btn = document.getElementById('lhpm-btn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan…'; }
+      const ok = [], gagal = [];
+      // Berurutan per equipment (siklus PM bertambah satu-satu)
+      for (const x of pilih.sort((a, b) => a.tgl.localeCompare(b.tgl))) {
+        try { await lhCatatPMDariLaporan(x); ok.push(`${x.eq.tag_number} ${x.level}`); }
+        catch (err) { gagal.push(`${x.eq.tag_number}: ${err.message}`); }
+      }
+      window.__lhPmSaving = false;
+      closeModal();
+      if (ok.length) {
+        await logActivity('pm_dari_laporan', 'laporan_harian', ctx.laporanId, fmtDate(ctx.tanggalLaporan), { dicatat: ok });
+        toast(`✅ ${ok.length} PM dicatat dari laporan: ${ok.join(', ')}`, 'success');
+      }
+      if (gagal.length) toast(`Gagal mencatat: ${gagal.join(' | ')}`, 'error');
+    };
+
     async function lhSaveFinal() {
       const tanggalInput = document.getElementById('lh-tanggal');
       const tanggal = tanggalInput ? tanggalInput.value : (lhState.header?.tanggal || new Date().toISOString().slice(0, 10));
@@ -19587,7 +19735,10 @@
 
         await logActivity('laporan_harian_final', 'laporan_harian', laporanId, fmtDate(tanggal), { unit_count: lhState.entries.length, rh_synced: syncCount });
         toast(`✓ Laporan ${fmtDate(tanggal)} tersimpan final${syncCount ? ` — ${syncCount} RH ter-sinkron` : ''}.`, 'success');
+        const pmDariLaporan = lhState.entries.filter(lhEntryPMSelesai).map(e => ({ ...e }));
         lhBackToList();
+        // PM yang Selesai di laporan → tawarkan dicatat sebagai PM Selesai (admin centang dulu)
+        if (pmDariLaporan.length) lhTawarkanCatatPM(pmDariLaporan, tanggal, laporanId).catch(err => toast('Cek PM dari laporan gagal: ' + err.message, 'error'));
       } catch (err) {
         toast('Gagal simpan: ' + err.message, 'error');
       }
