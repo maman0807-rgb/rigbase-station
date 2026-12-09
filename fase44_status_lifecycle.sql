@@ -9,10 +9,17 @@
 --   4. Trigger: SETIAP perubahan status_operasi (dari form mana pun, app Logbook, SQL Editor) tercatat
 --   5. RPC ubah_status_equipment() — dipakai app: isi tanggal berlaku & alasan; tanggal depan = rencana
 --   6. RPC terapkan_status_terjadwal() — rencana yang tanggalnya sudah tiba diterapkan ke equipment
---   7. Backfill riwayat: status awal + 28 perubahan yang sudah tercatat di activity_log (hanya INSERT baru)
+--   7. Backfill riwayat: status awal + ±37 perubahan yang sudah tercatat di activity_log (hanya INSERT baru)
 -- Keputusan Maman 2026-11-03: tanpa pewarisan status otomatis (anak ikut statusnya sendiri),
 -- Repair dibiarkan (diperlakukan seperti Down).
+-- Diperbarui 2026-12-09: backup HM dibuat ulang di awal file (backup 3 Nov sudah tidak relevan,
+-- HM sudah berubah normal sejak itu) supaya cek HM di akhir membuktikan file ini tidak menyentuh HM.
 -- ============================================================
+
+-- 0. Backup HM/PM sebelum menjalankan file ini (untuk cek c di bagian akhir)
+CREATE TABLE IF NOT EXISTS backup_hm_20261209 AS
+  SELECT id, tag_number, running_hours, last_pm_hours, last_pm_date FROM equipment;
+ALTER TABLE backup_hm_20261209 ENABLE ROW LEVEL SECURITY;
 
 -- 1. Pilihan status baru (data lama tetap valid)
 ALTER TABLE equipment DROP CONSTRAINT IF EXISTS equipment_status_operasi_check;
@@ -173,7 +180,7 @@ BEGIN
                       AND a.details->'changes' ? 'status_operasi'
                     ORDER BY a.created_at LIMIT 1), e.status_operasi),
          (e.created_at AT TIME ZONE 'Asia/Jakarta')::date,
-         'Status awal (backfill dari data yang ada, 2026-11-03)', 'backfill', true, now(), e.created_at
+         'Status awal (backfill dari data yang ada, fase44)', 'backfill', true, now(), e.created_at
     FROM equipment e
    WHERE e.status_operasi IS NOT NULL;
 
@@ -194,7 +201,7 @@ END $$;
 -- ============================================================
 -- CEK HASIL
 -- ============================================================
--- a) Riwayat: ±343 status awal + ±28 perubahan
+-- a) Riwayat: ±345 status awal + ±37 perubahan
 SELECT sumber, count(*) FROM equipment_status_history GROUP BY 1;
 
 -- b) Status terakhir di riwayat harus sama dengan status equipment sekarang (0 baris = cocok;
@@ -207,7 +214,7 @@ WHERE h.status IS DISTINCT FROM e.status_operasi;
 
 -- c) VERIFIKASI HM (wajib 0 baris)
 SELECT b.tag_number, b.running_hours AS hm_lama, e.running_hours AS hm_sekarang
-FROM backup_hm_20261103 b LEFT JOIN equipment e ON e.id = b.id
+FROM backup_hm_20261209 b LEFT JOIN equipment e ON e.id = b.id
 WHERE e.id IS NULL OR b.tag_number IS DISTINCT FROM e.tag_number
    OR b.running_hours IS DISTINCT FROM e.running_hours
    OR b.last_pm_hours IS DISTINCT FROM e.last_pm_hours
