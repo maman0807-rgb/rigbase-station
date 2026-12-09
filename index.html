@@ -3669,6 +3669,31 @@
     }
     window.showCatatPMModal = showCatatPMModal;
 
+    // Satu PM = satu catatan (Maman 2026-12-09): Laporan Harian (Bian) jadi sumber utama, tombol PM
+    // Selesai tetap ada. Kalau PM unit ini sudah tercatat ±3 hari dari tanggal yang diisi — dari Laporan
+    // Harian maupun tombol — TOLAK supaya tidak dobel. Arah sebaliknya dijaga di lhTawarkanCatatPM().
+    async function tolakPMDobel(equipmentId, tagNumber, startLocal) {
+      const tgl = String(startLocal || '').slice(0, 10);
+      if (!tgl) return false;
+      const dari = new Date(Date.parse(tgl + 'T00:00:00+07:00') - 3 * 86400000).toISOString();
+      const sampai = new Date(Date.parse(tgl + 'T00:00:00+07:00') + 4 * 86400000).toISOString();
+      const { data, error } = await state.supabase.from('downtime_events').select('start_at, notes')
+        .eq('equipment_id', equipmentId).eq('category', 'pm').gte('start_at', dari).lt('start_at', sampai).limit(1);
+      if (error || !data?.length) return false;
+      const ada = data[0];
+      const sumber = /dari Laporan Harian/i.test(ada.notes || '') ? 'dari Laporan Harian' : 'lewat tombol PM Selesai';
+      openModal({
+        title: '⛔ PM Sudah Tercatat',
+        body: `<div class="space-y-2 text-sm text-slate-700">
+          <p><b>${escapeHtml(tagNumber)}</b> sudah punya catatan PM tanggal <b>${fmtDate(tglWIB(ada.start_at))}</b> (${sumber}):</p>
+          <p class="text-xs bg-slate-50 border border-slate-200 rounded p-2 font-mono">${escapeHtml(ada.notes || '')}</p>
+          <p>Supaya tidak dobel, PM ini <b>tidak dicatat lagi</b>. Kalau memang PM yang berbeda (bukan PM yang sama), ubah tanggalnya atau hubungi admin.</p>
+        </div>`,
+        footer: `<button onclick="closeModal()" class="px-4 py-2 rounded-lg bg-navy text-white text-sm font-semibold">OK</button>`,
+      });
+      return true;
+    }
+
     async function savePMDone(equipmentId, tagNumber, equipmentName, pmType = '', unit = 'HM') {
       // Cegah submit dobel (double-tap/klik cepat) — kasus TRANS-H35KD sempat ke-insert 4x
       // dari 1 kejadian PM asli, karena tombolnya nggak ke-disable pas lagi proses simpan.
@@ -3699,6 +3724,7 @@
         });
         if (!okPmRh) return;
       }
+      if (await tolakPMDobel(equipmentId, tagNumber, startV)) return;
 
       window.__pmDoneSaving = true;
       const pmBtn = document.getElementById('pm-done-submit-btn');
@@ -3857,6 +3883,7 @@
       if (!startV) { toast('Isi waktu mulai PM', 'warn'); return; }
       if (new Date(startV) > new Date(Date.now() + 5 * 60000)) { toast('Waktu mulai PM tidak boleh di masa depan', 'warn'); return; }
       if (endV && new Date(endV) < new Date(startV)) { toast('Waktu selesai tidak boleh sebelum mulai', 'warn'); return; }
+      if (await tolakPMDobel(equipmentId, tagNumber, startV)) return;
 
       window.__pmWaktuSaving = true;
       const btn = document.getElementById('pmw-submit-btn');
