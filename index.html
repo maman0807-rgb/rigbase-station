@@ -2596,6 +2596,7 @@
             ${statCard('Alert Aktif',     '…', ICONS.bell,    'bg-orange-100 text-orange-700')}
           </div>
           ${state.profile?.role === 'admin' ? `<div id="dash-hmphoto-wrap"></div>` : ''}
+          <div id="dash-realisasi-pm"></div>
           ${['admin', 'spv', 'sr_spv', 'astmen'].includes(state.profile?.role) ? `<div id="dash-air-wrap"></div>` : ''}
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
@@ -2649,6 +2650,9 @@
           </div>
         `;
         renderAirWorklistBanner(div.querySelector('#dash-air-wrap'));
+        // Realisasi PM: kunci rencana bulan berjalan (admin, sekali per bulan) lalu tampilkan kartu ringkas.
+        // Sengaja tidak ditunggu & terpisah dari Promise.all di bawah — kalau gagal, Dashboard tetap jalan.
+        pastikanRencanaPMTerkunci().catch(err => console.warn('Kunci rencana PM:', err.message)).finally(() => renderDashRealisasiPM());
 
         (async () => {
           try {
@@ -21855,7 +21859,9 @@
       return out;
     }
 
-    async function buildCalendarPlanHtml(certEvents) {
+    // Perhitungan kegiatan terjadwal 12 bulan (PM/TOH/GOH) — dipakai Rencana 12 Bulan DAN
+    // Realisasi PM (rencana bulanan yang dikunci), supaya dua-duanya selalu sama persis.
+    async function hitungKegiatanRencana(unitId) {
       const { data: eqs, error } = await state.supabase.from('equipment').select(
         'id, tag_number, nama_equipment, assigned_unit_id, kategori_id, status_operasi, status_aset, ' +
         'running_hours, pm_type, pm_interval_hours, pm_interval_months, pm_max_interval_days, ' +
@@ -21891,17 +21897,12 @@
         });
       }
 
-      const now = new Date();
-      const months = [];
-      for (let i = 0; i < 12; i++) { const d = new Date(now.getFullYear(), now.getMonth() + i, 1); months.push({ ym: ymLocal(d), date: d }); }
-      const ymSet = new Set(months.map(m => m.ym));
-
       const kegiatan = [];          // semua kegiatan terjadwal
       const dikecualikan = [];      // status Standby/Scrap/Decommissioned
       const belumBisa = [];         // punya jadwal PM tapi tidak bisa diproyeksikan
       const perEq = [];             // ringkasan per equipment
       (eqs || []).forEach(eq => {
-        if (calFilter.unit_id && String(eq.assigned_unit_id) !== String(calFilter.unit_id)) return;
+        if (unitId && String(eq.assigned_unit_id) !== String(unitId)) return;
         const punyaJadwal = ['hours', 'km', 'time'].includes(eq.pm_type) && (Number(eq.pm_interval_hours) > 0 || Number(eq.pm_max_interval_days) > 0 || Number(eq.pm_interval_months) > 0 || Number(eq.toh_interval_hours) > 0 || Number(eq.goh_interval_hours) > 0);
         if (!punyaJadwal) return;
         if (PLAN_EXCLUDED_STATUS.includes(eq.status_operasi) || PLAN_EXCLUDED_ASET.includes(eq.status_aset)) { dikecualikan.push(eq); return; }
@@ -21925,6 +21926,15 @@
         list.forEach(k => kegiatan.push({ ...k, eq, unitName, sumber, rate, info, satuan }));
         perEq.push({ eq, unitName, sumber, rate, info, satuan, list });
       });
+      return { kegiatan, dikecualikan, belumBisa, perEq };
+    }
+
+    async function buildCalendarPlanHtml(certEvents) {
+      const { kegiatan, dikecualikan, belumBisa, perEq } = await hitungKegiatanRencana(calFilter.unit_id);
+      const now = new Date();
+      const months = [];
+      for (let i = 0; i < 12; i++) { const d = new Date(now.getFullYear(), now.getMonth() + i, 1); months.push({ ym: ymLocal(d), date: d }); }
+      const ymSet = new Set(months.map(m => m.ym));
 
       // Sertifikat (SKPI/COC) berakhir dalam 12 bulan — perpanjangan juga kegiatan beranggaran
       (certEvents || []).forEach(c => {
@@ -22418,6 +22428,7 @@
               <button onclick="setCalFilter('viewMode', 'urgency')" class="px-3 py-2 rounded-lg text-sm font-medium ${calFilter.viewMode === 'urgency' ? 'bg-navy text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">⚡ Per Urgency</button>
               <button onclick="setCalFilter('viewMode', 'history')" class="px-3 py-2 rounded-lg text-sm font-medium ${calFilter.viewMode === 'history' ? 'bg-navy text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">🕐 Riwayat</button>
               <button onclick="setCalFilter('viewMode', 'plan')" class="px-3 py-2 rounded-lg text-sm font-medium ${calFilter.viewMode === 'plan' ? 'bg-navy text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}" title="Semua kegiatan PM/TOH/GOH 12 bulan ke depan dari kebiasaan pemakaian 6 bulan — bahan anggaran">📊 Rencana 12 Bulan</button>
+              <button onclick="setCalFilter('viewMode', 'realisasi')" class="px-3 py-2 rounded-lg text-sm font-medium ${calFilter.viewMode === 'realisasi' ? 'bg-navy text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}" title="PM yang benar-benar dikerjakan per bulan: % tepat waktu & % rencana terlaksana">✅ Realisasi PM</button>
             </div>
             <div class="ml-auto flex gap-2">
               <button onclick="exportCalendarExcel()" class="px-3 py-2 bg-navy hover:bg-navy-700 text-white rounded-lg text-sm font-medium">📥 Excel</button>
@@ -22430,6 +22441,13 @@
           host.innerHTML = filterBar + '<div class="mt-4"></div>' + '<div class="p-6 text-center text-slate-400 text-sm">Menghitung rencana 12 bulan…</div>';
           const planHtml = await buildCalendarPlanHtml(events.filter(e => e.kind === 'SKPI' || e.kind === 'COC'));
           host.innerHTML = filterBar + '<div class="mt-4"></div>' + planHtml;
+          return;
+        }
+        // Mode Realisasi PM: PM yang benar-benar dikerjakan (filter Rig berlaku, filter Milestone tidak — hanya PM)
+        if (calFilter.viewMode === 'realisasi') {
+          host.innerHTML = filterBar + '<div class="mt-4"></div>' + '<div class="p-6 text-center text-slate-400 text-sm">Menghitung realisasi PM…</div>';
+          const realHtml = await buildRealisasiPMHtml();
+          host.innerHTML = filterBar + '<div class="mt-4"></div>' + realHtml;
           return;
         }
 
@@ -22811,6 +22829,329 @@
     }
     window.renderMaintenanceCalendar = renderMaintenanceCalendar;
 
+    // ============================================================
+    // ✅ REALISASI PM (fase47) — 2026-12-09
+    // B. Ketepatan waktu (bisa mundur sejak Jun 2026): tiap PM Selesai (downtime_events category 'pm')
+    //    dibandingkan dgn PM sebelumnya utk equipment yg sama → TEPAT WAKTU kalau jaraknya ≤ interval
+    //    +10% (HM/KM) DAN ≤ batas hari +10% (kalau ada). PM pertama yg tercatat → belum bisa dinilai.
+    // A. Rencana vs realisasi (mulai Jan 2027): rencana bulan dikunci sekali di awal bulan
+    //    (pm_rencana_bulanan, isi = kegiatan PM bulan itu dari hitungKegiatanRencana = Rencana 12 Bulan,
+    //    termasuk yg sudah overdue saat dikunci), lalu dicocokkan dgn PM Selesai di bulan yg sama.
+    // Keputusan Maman 2026-12-09: toleransi 10%, kartu Dashboard + detail di Kalender, kunci mulai 2027-01.
+    // ============================================================
+    const REALISASI_PM_MULAI = '2026-06';
+    const RENCANA_PM_KUNCI_MULAI = '2027-01';
+    const TOLERANSI_PM = 0.10;
+    const REALISASI_PM_KINDS = ['PM3', 'PM4', 'PM5', 'PM6', 'PM'];
+    const tglWIB = (iso) => new Date(iso).toLocaleDateString('sv-SE', { timeZone: 'Asia/Jakarta' });
+    const akhirBulan = (ym) => { const [y, m] = ym.split('-').map(Number); return `${ym}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`; };
+    const ymTambah = (ym, n) => { const [y, m] = ym.split('-').map(Number); return ymLocal(new Date(y, m - 1 + n, 1)); };
+
+    // "PM3 1274.4 HM selesai. …" → {level:'PM3', hm:1274.4} ; "PM waktu (tiap 180 hari) selesai." → {level:'PM', hm:null}
+    function parsePmSelesai(notes) {
+      const t = String(notes || '').trim();
+      const m = /^(\S+)\s+(\d+(?:[.,]\d+)?)\s*(HM|KM|jam|km)\b/i.exec(t);
+      if (m) return { level: m[1], hm: Number(m[2].replace(',', '.')) };
+      if (/^PM waktu/i.test(t)) return { level: 'PM', hm: null };
+      return { level: (/^(\S+)/.exec(t) || [])[1] || '', hm: null };
+    }
+    const isLevelPM = (lv) => /^PM/i.test(lv || '');
+
+    async function hitungRealisasiPM(unitId) {
+      const [evRes, eqRes, kunciRes] = await Promise.all([
+        state.supabase.from('downtime_events').select('id, equipment_id, equipment_tag, equipment_name, unit_name, start_at, notes')
+          .eq('category', 'pm').order('start_at').range(0, 9999),
+        state.supabase.from('equipment').select('id, tag_number, nama_equipment, assigned_unit_id, pm_type, pm_interval_hours, pm_max_interval_days, pm_interval_months'),
+        state.supabase.from('pm_rencana_kunci').select('*').eq('selesai', true),
+      ]);
+      if (evRes.error) throw evRes.error;
+      if (eqRes.error) throw eqRes.error;
+      const eqById = Object.fromEntries((eqRes.data || []).map(e => [e.id, e]));
+      const DAY = 86400000;
+
+      // B. Nilai tiap PM terhadap PM sebelumnya (semua event pm dipakai sbg patokan, termasuk TOH/GOH)
+      const semua = [];
+      const perEq = {};
+      (evRes.data || []).forEach(d => { if (d.equipment_id) (perEq[d.equipment_id] = perEq[d.equipment_id] || []).push(d); });
+      Object.entries(perEq).forEach(([eqId, list]) => {
+        const eq = eqById[eqId];
+        let prev = null;
+        list.forEach(d => {
+          const p = parsePmSelesai(d.notes);
+          const tgl = tglWIB(d.start_at);
+          const r = { ...d, eq, tgl, ym: tgl.slice(0, 7), level: p.level || 'PM', hm: p.hm, status: 'belum', alasan: 'PM pertama yang tercatat di sistem', jarak: [] };
+          if (prev) {
+            const interval = Number(eq?.pm_interval_hours) || 0;
+            const maxHari = Number(eq?.pm_max_interval_days) || (Number(eq?.pm_interval_months) ? Math.round(Number(eq.pm_interval_months) * 30.44) : 0);
+            const satuan = eq?.pm_type === 'km' ? 'km' : 'jam';
+            const cek = [];
+            let hmTakWajar = null;
+            if (eq?.pm_type !== 'time' && interval > 0 && p.hm != null && prev.hm != null && p.hm >= prev.hm) {
+              const jarak = p.hm - prev.hm;
+              // Jarak > 3× interval hampir pasti salah input HM (mis. FP-100A: 17.685 jam) — jangan dinilai
+              if (jarak > interval * 3) hmTakWajar = `jarak ${fmtNumber(Math.round(jarak))} ${satuan} tidak wajar — cek data HM`;
+              else cek.push({ ok: jarak <= interval * (1 + TOLERANSI_PM), teks: `${fmtNumber(Math.round(jarak))} / ${fmtNumber(interval)} ${satuan}`, lewat: jarak > interval * (1 + TOLERANSI_PM) ? `lewat ${fmtNumber(Math.round(jarak - interval))} ${satuan}` : null });
+            }
+            if (maxHari > 0) {
+              const hari = Math.round((Date.parse(tgl) - Date.parse(prev.tgl)) / DAY);
+              cek.push({ ok: hari <= maxHari * (1 + TOLERANSI_PM), teks: `${hari} / ${maxHari} hari`, lewat: hari > maxHari * (1 + TOLERANSI_PM) ? `lewat ${hari - maxHari} hari` : null });
+            }
+            if (cek.length) {
+              r.status = cek.every(c => c.ok) ? 'tepat' : 'terlambat';
+              r.alasan = [...cek.map(c => c.lewat), hmTakWajar].filter(Boolean).join(', ') || null;
+              r.jarak = cek.map(c => c.teks);
+            } else {
+              r.alasan = hmTakWajar || (p.hm == null && eq?.pm_type !== 'time' ? 'HM saat PM tidak tercatat' : 'Interval PM belum diisi');
+            }
+          }
+          prev = { tgl, hm: p.hm };
+          semua.push(r);
+        });
+      });
+      const lolosUnit = (eqId) => !unitId || String(eqById[eqId]?.assigned_unit_id) === String(unitId);
+      const pmList = semua.filter(r => isLevelPM(r.level) && r.ym >= REALISASI_PM_MULAI && lolosUnit(r.equipment_id))
+        .sort((a, b) => a.tgl.localeCompare(b.tgl));
+
+      // A. Rencana terkunci
+      const kunci = kunciRes.error ? [] : (kunciRes.data || []);
+      let rencana = [];
+      if (kunci.length) {
+        const { data } = await state.supabase.from('pm_rencana_bulanan').select('*').in('periode', kunci.map(k => k.periode)).order('urutan');
+        rencana = (data || []).filter(x => lolosUnit(x.equipment_id));
+      }
+      const kunciByYm = Object.fromEntries(kunci.map(k => [String(k.periode).slice(0, 7), k]));
+
+      const nowYm = ymLocal(new Date());
+      const bulan = [];
+      for (let ym = REALISASI_PM_MULAI; ym <= nowYm; ym = ymTambah(ym, 1)) {
+        const pm = pmList.filter(r => r.ym === ym);
+        const tepat = pm.filter(r => r.status === 'tepat').length, terlambat = pm.filter(r => r.status === 'terlambat').length;
+        const b = { ym, pm, selesai: pm.length, tepat, terlambat, belum: pm.length - tepat - terlambat,
+                    pctTepat: tepat + terlambat ? Math.round(tepat / (tepat + terlambat) * 100) : null, kunci: kunciByYm[ym] || null };
+        if (b.kunci) {
+          const rows = rencana.filter(x => String(x.periode).slice(0, 7) === ym);
+          const sisaPm = {};   // event PM bulan ini per equipment, dipakai urut utk mencentang rencana
+          pm.forEach(r => (sisaPm[r.equipment_id] = sisaPm[r.equipment_id] || []).push(r));
+          b.rencana = rows.map(x => {
+            const ev = (sisaPm[x.equipment_id] || []).shift() || null;
+            return { ...x, realisasi: ev };
+          });
+          b.diluarRencana = Object.values(sisaPm).flat();
+          b.terlaksana = b.rencana.filter(x => x.realisasi).length;
+          b.compliance = b.rencana.length ? Math.round(b.terlaksana / b.rencana.length * 100) : null;
+        }
+        bulan.push(b);
+      }
+      return { bulan, nowYm };
+    }
+
+    // Kunci rencana PM bulan berjalan — dipanggil (tanpa ditunggu) saat admin membuka Dashboard.
+    // PK pm_rencana_kunci.periode mencegah dua admin mengunci bersamaan. Gagal di tengah → kepala
+    // dihapus lagi supaya dicoba ulang di pembukaan berikutnya.
+    async function pastikanRencanaPMTerkunci() {
+      if (state.profile?.role !== 'admin' || !state.supabase) return;
+      const ym = ymLocal(new Date());
+      if (ym < RENCANA_PM_KUNCI_MULAI || window.__rencanaPmCek === ym) return;
+      window.__rencanaPmCek = ym;
+      const periode = ym + '-01';
+      const { data: ada, error } = await state.supabase.from('pm_rencana_kunci').select('periode').eq('periode', periode).maybeSingle();
+      if (error || ada) return;   // tabel belum ada (fase47 belum dijalankan) / sudah dikunci
+      const { error: eIns } = await state.supabase.from('pm_rencana_kunci')
+        .insert({ periode, dikunci_oleh: state.user?.id || null, dikunci_oleh_nama: state.profile?.full_name || state.profile?.email || '' });
+      if (eIns) return;           // admin lain lebih dulu mengunci
+      try {
+        const { kegiatan } = await hitungKegiatanRencana('');
+        const akhir = akhirBulan(ym);
+        const urut = {};
+        const rows = kegiatan
+          .filter(k => REALISASI_PM_KINDS.includes(k.kind) && k.date <= akhir)
+          .sort((a, b) => a.date.localeCompare(b.date))
+          .map(k => ({
+            periode, equipment_id: k.eq.id, urutan: (urut[k.eq.id] = (urut[k.eq.id] || 0) + 1),
+            tag_number: k.eq.tag_number, nama_equipment: k.eq.nama_equipment || null, unit_name: k.unitName || null,
+            level: k.kind, basis: k.eq.pm_type === 'km' ? 'KM' : k.eq.pm_type === 'time' ? 'Waktu' : 'HM',
+            est_date: k.date, est_hm: k.hm ?? null, overdue_saat_kunci: !!k.overdue, catatan: k.catatan || null,
+          }));
+        for (let i = 0; i < rows.length; i += 500) {
+          const { error: eR } = await state.supabase.from('pm_rencana_bulanan').insert(rows.slice(i, i + 500));
+          if (eR) throw eR;
+        }
+        await state.supabase.from('pm_rencana_kunci').update({ jumlah: rows.length, selesai: true }).eq('periode', periode);
+      } catch (err) {
+        console.warn('Kunci rencana PM gagal, dicoba lagi nanti:', err.message);
+        await state.supabase.from('pm_rencana_kunci').delete().eq('periode', periode);
+        window.__rencanaPmCek = null;
+      }
+    }
+
+    const lblBulan = (ym) => new Date(ym + '-01T00:00:00').toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+    const pctCls = (p) => p == null ? 'text-slate-400' : p >= 90 ? 'text-emerald-700' : p >= 75 ? 'text-amber-600' : 'text-red-600';
+    const pctTxt = (p) => p == null ? '—' : p + '%';
+    const badgeRealisasi = (r) => r.status === 'tepat' ? '<span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-700">✅ Tepat waktu</span>'
+      : r.status === 'terlambat' ? '<span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-red-100 text-red-700">⏰ Terlambat</span>'
+      : '<span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-500">— Belum dinilai</span>';
+
+    async function buildRealisasiPMHtml() {
+      const [{ bulan, nowYm }, rencanaSkrg] = await Promise.all([hitungRealisasiPM(calFilter.unit_id), hitungKegiatanRencana(calFilter.unit_id)]);
+      window.__realisasiPM = { bulan };
+      const selYm = bulan.some(b => b.ym === calFilter.realisasiYm) ? calFilter.realisasiYm : nowYm;
+      const b = bulan.find(x => x.ym === selYm) || bulan[bulan.length - 1];
+      const overdue = rencanaSkrg.kegiatan.filter(k => REALISASI_PM_KINDS.includes(k.kind) && k.overdue)
+        .sort((a, c) => a.eq.tag_number.localeCompare(c.eq.tag_number));
+      const card = (label, val, sub, cls = 'text-slate-800') => `<div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+        <div class="text-xs text-slate-500">${label}</div><div class="text-2xl font-bold ${cls}">${val}</div>${sub ? `<div class="text-[11px] text-slate-400 mt-0.5">${sub}</div>` : ''}</div>`;
+
+      const kartu = `<div class="grid grid-cols-2 md:grid-cols-5 gap-3">
+        ${card('PM selesai', fmtNumber(b.selesai), lblBulan(b.ym))}
+        ${card('Tepat waktu', pctTxt(b.pctTepat), `${b.tepat} tepat · ${b.terlambat} terlambat${b.belum ? ` · ${b.belum} belum dinilai` : ''}`, pctCls(b.pctTepat))}
+        ${b.kunci ? card('Rencana terlaksana', pctTxt(b.compliance), `${b.terlaksana} dari ${b.rencana.length} rencana${b.diluarRencana.length ? ` · +${b.diluarRencana.length} di luar rencana` : ''}`, pctCls(b.compliance))
+                  : card('Rencana terlaksana', '—', b.ym < RENCANA_PM_KUNCI_MULAI ? `rencana dikunci mulai ${lblBulan(RENCANA_PM_KUNCI_MULAI)}` : 'rencana bulan ini belum dikunci', 'text-slate-400')}
+        ${card('Terlambat', fmtNumber(b.terlambat), 'lewat interval +10%', b.terlambat ? 'text-red-600' : 'text-slate-800')}
+        ${card('Masih overdue sekarang', fmtNumber(overdue.length), 'belum dikerjakan', overdue.length ? 'text-red-600' : 'text-emerald-700')}
+      </div>`;
+
+      const barisBulan = bulan.slice().reverse().map(x => `
+        <tr class="border-b border-slate-100 hover:bg-slate-50 cursor-pointer ${x.ym === b.ym ? 'bg-navy/5' : ''}" onclick="setCalFilter('realisasiYm','${x.ym}')">
+          <td class="px-3 py-2 text-sm font-semibold text-slate-700 whitespace-nowrap">${escapeHtml(lblBulan(x.ym))}</td>
+          <td class="px-3 py-2 text-sm text-center">${x.kunci ? x.rencana.length : '<span class="text-slate-300">–</span>'}</td>
+          <td class="px-3 py-2 text-sm text-center">${x.kunci ? x.terlaksana : '<span class="text-slate-300">–</span>'}</td>
+          <td class="px-3 py-2 text-sm text-center font-bold ${pctCls(x.kunci ? x.compliance : null)}">${x.kunci ? pctTxt(x.compliance) : '<span class="text-slate-300 font-normal">–</span>'}</td>
+          <td class="px-3 py-2 text-sm text-center bg-slate-50">${x.selesai}</td>
+          <td class="px-3 py-2 text-sm text-center text-emerald-700">${x.tepat || '<span class="text-slate-300">–</span>'}</td>
+          <td class="px-3 py-2 text-sm text-center text-red-600">${x.terlambat || '<span class="text-slate-300">–</span>'}</td>
+          <td class="px-3 py-2 text-sm text-center font-bold ${pctCls(x.pctTepat)}">${pctTxt(x.pctTepat)}</td>
+        </tr>`).join('');
+      const tabelBulan = `<div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 font-bold text-slate-800 text-sm">📈 Realisasi PM per Bulan <span class="font-normal text-xs text-slate-500">— klik bulan untuk detail</span></div>
+        <div class="overflow-x-auto"><table class="w-full">
+          <thead><tr class="text-xs font-bold text-slate-600 border-b border-slate-200">
+            <th class="px-3 py-2 text-left">Bulan</th><th class="px-3 py-2">Rencana</th><th class="px-3 py-2">Terlaksana</th><th class="px-3 py-2">% Rencana</th>
+            <th class="px-3 py-2 bg-slate-50">PM Selesai</th><th class="px-3 py-2">Tepat</th><th class="px-3 py-2">Terlambat</th><th class="px-3 py-2">% Tepat Waktu</th></tr></thead>
+          <tbody>${barisBulan}</tbody></table></div></div>`;
+
+      const barisPm = b.pm.slice().reverse().map(r => `
+        <tr class="border-b border-slate-100 hover:bg-slate-50 cursor-pointer ${r.status === 'terlambat' ? 'bg-red-50/50' : ''}" onclick="setEquipmentView('detail','${r.equipment_id}'); navigate('equipment')">
+          <td class="px-3 py-2 text-sm whitespace-nowrap">${fmtDate(r.tgl)}</td>
+          <td class="px-3 py-2 text-sm"><div class="font-mono font-bold text-navy">${escapeHtml(r.eq?.tag_number || r.equipment_tag || '')}</div><div class="text-xs text-slate-500">${escapeHtml(r.eq?.nama_equipment || r.equipment_name || '')}</div></td>
+          <td class="px-3 py-2 text-sm text-slate-600 whitespace-nowrap">${escapeHtml(getParentUnitName(r.eq?.assigned_unit_id) || r.unit_name || '—')}</td>
+          <td class="px-3 py-2 text-sm text-center font-bold">${escapeHtml(r.level)}</td>
+          <td class="px-3 py-2 text-sm text-right whitespace-nowrap">${r.hm != null ? fmtNumber(r.hm) : '—'}</td>
+          <td class="px-3 py-2 text-xs text-slate-600 whitespace-nowrap">${r.jarak.map(escapeHtml).join('<br>') || '—'}</td>
+          <td class="px-3 py-2 text-center">${badgeRealisasi(r)}${r.alasan ? `<div class="text-[10px] text-slate-500 mt-0.5">${escapeHtml(r.alasan)}</div>` : ''}</td>
+        </tr>`).join('');
+      const tabelPm = `<div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 font-bold text-slate-800 text-sm">🔧 PM Selesai — ${escapeHtml(lblBulan(b.ym))} (${b.pm.length})</div>
+        ${b.pm.length ? `<div class="overflow-x-auto"><table class="w-full">
+          <thead><tr class="text-left text-xs font-bold text-slate-600 border-b border-slate-200">
+            <th class="px-3 py-2">Tanggal</th><th class="px-3 py-2">Equipment</th><th class="px-3 py-2">Rig</th><th class="px-3 py-2 text-center">Level</th>
+            <th class="px-3 py-2 text-right">HM/KM saat PM</th><th class="px-3 py-2">Jarak dari PM sebelumnya</th><th class="px-3 py-2 text-center">Status</th></tr></thead>
+          <tbody>${barisPm}</tbody></table></div>` : '<div class="p-6 text-center text-slate-400 text-sm">Belum ada PM selesai di bulan ini.</div>'}</div>`;
+
+      const tabelRencana = !b.kunci ? '' : `<div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 font-bold text-slate-800 text-sm">📋 Rencana ${escapeHtml(lblBulan(b.ym))} — ${b.terlaksana}/${b.rencana.length} terlaksana
+          <span class="font-normal text-xs text-slate-500">· dikunci ${fmtDate(tglWIB(b.kunci.dikunci_at))}${b.kunci.dikunci_oleh_nama ? ' oleh ' + escapeHtml(b.kunci.dikunci_oleh_nama) : ''}</span></div>
+        <div class="overflow-x-auto"><table class="w-full">
+          <thead><tr class="text-left text-xs font-bold text-slate-600 border-b border-slate-200">
+            <th class="px-3 py-2">Equipment</th><th class="px-3 py-2">Rig</th><th class="px-3 py-2 text-center">Level</th><th class="px-3 py-2 text-center">Basis</th>
+            <th class="px-3 py-2 text-center">Est. tanggal</th><th class="px-3 py-2 text-center">Realisasi</th></tr></thead>
+          <tbody>${b.rencana.slice().sort((a, c) => (!!a.realisasi - !!c.realisasi) || String(a.est_date).localeCompare(String(c.est_date))).map(x => `
+            <tr class="border-b border-slate-100 ${x.realisasi ? '' : 'bg-amber-50/50'}">
+              <td class="px-3 py-2 text-sm"><div class="font-mono font-bold text-navy">${escapeHtml(x.tag_number)}</div><div class="text-xs text-slate-500">${escapeHtml(x.nama_equipment || '')}</div></td>
+              <td class="px-3 py-2 text-sm text-slate-600">${escapeHtml(x.unit_name || '—')}</td>
+              <td class="px-3 py-2 text-sm text-center font-bold">${escapeHtml(x.level)}</td>
+              <td class="px-3 py-2 text-xs text-center text-slate-500">${escapeHtml(x.basis)}</td>
+              <td class="px-3 py-2 text-sm text-center whitespace-nowrap">${x.est_date ? fmtDate(x.est_date) : '—'}${x.overdue_saat_kunci ? '<div class="text-[10px] text-red-600">sudah overdue saat dikunci</div>' : ''}</td>
+              <td class="px-3 py-2 text-sm text-center whitespace-nowrap">${x.realisasi ? `<span class="text-emerald-700 font-semibold">✅ ${fmtDate(x.realisasi.tgl)}</span>` : '<span class="text-amber-700 font-semibold">⏳ Belum</span>'}</td>
+            </tr>`).join('') || '<tr><td colspan="6" class="p-6 text-center text-slate-400 text-sm">Tidak ada PM direncanakan.</td></tr>'}</tbody></table></div></div>`;
+
+      const tabelOverdue = b.ym !== nowYm || !overdue.length ? '' : `<div class="bg-white rounded-xl border-2 border-red-200 shadow-sm overflow-hidden">
+        <div class="px-4 py-3 bg-red-50 border-b border-red-200 font-bold text-red-800 text-sm">🔴 Masih Overdue Sekarang (${overdue.length}) <span class="font-normal text-xs">— sama dengan Rencana 12 Bulan</span></div>
+        <div class="p-3 flex flex-wrap gap-2">${overdue.map(k => `<button onclick="setEquipmentView('detail','${k.eq.id}'); navigate('equipment')" class="px-2 py-1 rounded-lg bg-red-50 border border-red-200 text-xs hover:bg-red-100"><b class="font-mono">${escapeHtml(k.eq.tag_number)}</b> · ${escapeHtml(k.kind)}${k.catatan ? ` · ${escapeHtml(k.catatan)}` : ''}</button>`).join('')}</div></div>`;
+
+      const catatan = `<div class="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-600 space-y-1">
+        <div>💡 <b>Tepat waktu</b> = jarak dari PM sebelumnya ≤ interval <b>+10%</b> (contoh PM 250 jam → ≤ 275 jam; PM 180 hari → ≤ 198 hari). Kalau unit punya batas HM/KM <i>dan</i> batas hari, dua-duanya harus terpenuhi. <b>Belum dinilai</b> = PM pertama unit itu yang tercatat di eRAMHoist (belum ada PM sebelumnya sebagai patokan) atau HM saat PM tidak tercatat. Interval dibaca dari setting equipment saat ini.</div>
+        <div>💡 <b>% Rencana</b> = PM yang direncanakan bulan itu (dikunci otomatis di awal bulan, mulai ${escapeHtml(lblBulan(RENCANA_PM_KUNCI_MULAI))}, termasuk yang sudah overdue saat dikunci) yang benar-benar dikerjakan di bulan yang sama.</div>
+        <div>💡 Hanya PM (PM3–PM6 / PM waktu). TOH/GOH tidak dihitung di sini.</div>
+      </div>`;
+      return `<div class="space-y-4">${kartu}${tabelBulan}${tabelRencana}${tabelPm}${tabelOverdue}${catatan}</div>`;
+    }
+
+    function exportRealisasiPMExcel() {
+      const bulan = window.__realisasiPM?.bulan;
+      if (!bulan?.length) { toast('Buka tab Realisasi PM dulu.', 'warn'); return; }
+      const wb = XLSX.utils.book_new();
+      const rekap = bulan.map(b => ({
+        'Bulan': lblBulan(b.ym), 'Rencana': b.kunci ? b.rencana.length : '', 'Terlaksana': b.kunci ? b.terlaksana : '',
+        '% Rencana': b.kunci && b.compliance != null ? b.compliance / 100 : '', 'PM Selesai': b.selesai,
+        'Tepat Waktu': b.tepat, 'Terlambat': b.terlambat, 'Belum Dinilai': b.belum, '% Tepat Waktu': b.pctTepat != null ? b.pctTepat / 100 : '',
+      }));
+      const ws1 = XLSX.utils.json_to_sheet(rekap);
+      ws1['!cols'] = [18, 9, 11, 11, 11, 12, 10, 13, 14].map(w => ({ wch: w }));
+      Object.keys(ws1).forEach(c => { if (/^[DI]\d+$/.test(c) && c !== 'D1' && c !== 'I1' && typeof ws1[c].v === 'number') ws1[c].z = '0%'; });
+      XLSX.utils.book_append_sheet(wb, ws1, 'Rekap per Bulan');
+      const detail = bulan.flatMap(b => b.pm.map(r => ({
+        'Bulan': lblBulan(b.ym), 'Tanggal': r.tgl, 'Tag': r.eq?.tag_number || r.equipment_tag || '', 'Nama Equipment': r.eq?.nama_equipment || r.equipment_name || '',
+        'Rig': getParentUnitName(r.eq?.assigned_unit_id) || r.unit_name || '', 'Level': r.level, 'HM/KM saat PM': r.hm ?? '',
+        'Jarak dari PM sebelumnya': r.jarak.join('; '), 'Status': r.status === 'tepat' ? 'Tepat waktu' : r.status === 'terlambat' ? 'Terlambat' : 'Belum dinilai',
+        'Keterangan': r.alasan || '',
+      })));
+      const ws2 = XLSX.utils.json_to_sheet(detail);
+      ws2['!cols'] = [16, 11, 20, 30, 14, 7, 13, 26, 13, 34].map(w => ({ wch: w }));
+      ws2['!autofilter'] = { ref: ws2['!ref'] };
+      XLSX.utils.book_append_sheet(wb, ws2, 'PM Selesai');
+      const rencana = bulan.filter(b => b.kunci).flatMap(b => b.rencana.map(x => ({
+        'Bulan': lblBulan(b.ym), 'Tag': x.tag_number, 'Nama Equipment': x.nama_equipment || '', 'Rig': x.unit_name || '', 'Level': x.level,
+        'Basis': x.basis, 'Est. Tanggal': x.est_date || '', 'Overdue saat dikunci': x.overdue_saat_kunci ? 'Ya' : '',
+        'Realisasi': x.realisasi ? x.realisasi.tgl : 'Belum',
+      })));
+      if (rencana.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rencana), 'Rencana vs Realisasi');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+        ['Realisasi PM — eRAMHoist'], ['Dicetak', new Date().toLocaleString('id-ID')],
+        ['Tepat waktu', 'Jarak dari PM sebelumnya ≤ interval +10% (HM/KM dan/atau batas hari)'],
+        ['Belum dinilai', 'PM pertama yang tercatat (belum ada patokan) / HM saat PM tidak tercatat'],
+        ['% Rencana', `PM rencana bulan itu (dikunci awal bulan, mulai ${lblBulan(RENCANA_PM_KUNCI_MULAI)}) yang dikerjakan di bulan yang sama`],
+      ]), 'Info');
+      XLSX.writeFile(wb, `Realisasi_PM_${ymLocal(new Date())}.xlsx`);
+    }
+
+    function bukaRealisasiPM() {
+      calFilter.viewMode = 'realisasi';
+      calFilter.realisasiYm = null;
+      navigate('calendar');
+    }
+    window.bukaRealisasiPM = bukaRealisasiPM;
+
+    // Kartu ringkas di Dashboard (bulan berjalan)
+    async function renderDashRealisasiPM() {
+      const host = document.getElementById('dash-realisasi-pm');
+      if (!host) return;
+      try {
+        const { bulan, nowYm } = await hitungRealisasiPM('');
+        const b = bulan.find(x => x.ym === nowYm);
+        const lalu = bulan.find(x => x.ym === ymTambah(nowYm, -1));
+        if (!b) { host.innerHTML = ''; return; }
+        host.innerHTML = `
+          <button onclick="bukaRealisasiPM()" class="w-full text-left bg-white rounded-xl border border-slate-200 p-4 shadow-sm hover:border-navy/40 hover:shadow transition flex items-center justify-between flex-wrap gap-3">
+            <div class="flex items-center gap-3">
+              <span class="text-3xl">✅</span>
+              <div>
+                <div class="font-bold text-slate-800">Realisasi PM — ${escapeHtml(lblBulan(nowYm))}</div>
+                <div class="text-xs text-slate-500">Klik untuk detail per bulan di Kalender</div>
+              </div>
+            </div>
+            <div class="flex gap-5 text-center">
+              ${b.kunci ? `<div><div class="text-xl font-bold ${pctCls(b.compliance)}">${pctTxt(b.compliance)}</div><div class="text-[11px] text-slate-500">${b.terlaksana}/${b.rencana.length} rencana</div></div>` : ''}
+              <div><div class="text-xl font-bold text-slate-800">${b.selesai}</div><div class="text-[11px] text-slate-500">PM selesai</div></div>
+              <div><div class="text-xl font-bold ${pctCls(b.pctTepat)}">${pctTxt(b.pctTepat)}</div><div class="text-[11px] text-slate-500">tepat waktu</div></div>
+              ${lalu ? `<div class="hidden sm:block border-l border-slate-200 pl-5"><div class="text-xl font-bold ${pctCls(lalu.pctTepat)}">${pctTxt(lalu.pctTepat)}</div><div class="text-[11px] text-slate-500">tepat waktu ${escapeHtml(lblBulan(lalu.ym).split(' ')[0])}</div></div>` : ''}
+            </div>
+          </button>`;
+      } catch (err) {
+        console.warn('Realisasi PM dashboard gagal:', err.message);
+        host.innerHTML = '';
+      }
+    }
+
     function setCalFilter(field, value) {
       calFilter[field] = value;
       renderMaintenanceCalendar();
@@ -22826,6 +23167,7 @@
     function exportCalendarExcel() {
       if (calFilter.viewMode === 'history') { exportCalendarHistoryExcel(); return; }
       if (calFilter.viewMode === 'plan') { exportCalendarPlanExcel(); return; }
+      if (calFilter.viewMode === 'realisasi') { exportRealisasiPMExcel(); return; }
       const events = window.__calendarEvents || [];
       if (!events.length) { toast('Tidak ada event untuk di-export.', 'warn'); return; }
       // Group by month
@@ -22896,6 +23238,7 @@
     function openPrintCalendarModal() {
       if (calFilter.viewMode === 'history') { openPrintCalendarHistoryModal(); return; }
       if (calFilter.viewMode === 'plan') { toast('Rencana 12 Bulan: pakai tombol 📥 Excel untuk bahan anggaran.', 'info'); return; }
+      if (calFilter.viewMode === 'realisasi') { toast('Realisasi PM: pakai tombol 📥 Excel untuk laporan.', 'info'); return; }
       const events = window.__calendarEvents || [];
       if (!events.length) { toast('Tidak ada event untuk dicetak.', 'warn'); return; }
       const now = new Date();
