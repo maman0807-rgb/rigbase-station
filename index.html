@@ -18187,6 +18187,7 @@
                    ditempel manual di sini (parser sama: js/laporan_harian_v2.js). Sempat disembunyikan
                    2026-10-08 waktu alur bot dipakai. -->
               <button onclick="lhOpenTempel()" class="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700">📋 Tempel Laporan</button>
+              <button onclick="lhOpenKamus()" title="Kamus tulisan laporan → equipment, dan koreksi ejaan" class="px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-50">📖 Kamus</button>
               <button onclick="lhStartCreate()" class="px-4 py-2 rounded-lg bg-navy text-white text-sm font-semibold hover:bg-navy/90">+ Buat Laporan Manual</button>
             </div>
           </div>
@@ -18711,6 +18712,203 @@
     }
     window.lhOpenTempel = lhOpenTempel;
 
+    // ============================================================
+    // 📖 KAMUS LAPORAN (fase46) — tulisan di laporan → equipment, + koreksi ejaan.
+    // Isi kamus equipment belajar sendiri lewat trigger DB saat laporan disimpan FINAL
+    // (fn_kamus_belajar); di sini cuma dibaca + dikelola admin. Kalau tabel belum dibuat,
+    // kamus dianggap kosong dan Tempel Laporan jalan seperti sebelumnya.
+    // ============================================================
+    let lhKamus = null;
+    const lhKunci = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');  // = fn_kunci_kamus() di DB
+    async function lhEnsureKamus(force = false) {
+      if (lhKamus && !force) return lhKamus;
+      const [a, b] = await Promise.all([
+        state.supabase.from('kamus_equipment_laporan').select('*'),
+        state.supabase.from('kamus_koreksi_ejaan').select('*').order('salah'),
+      ]);
+      lhKamus = { equipment: a.error ? [] : (a.data || []), ejaan: b.error ? [] : (b.data || []), siap: !a.error && !b.error };
+      return lhKamus;
+    }
+    function lhTerapkanEjaan(teks, ejaan) {
+      if (!teks || !ejaan?.length) return teks;
+      let s = String(teks);
+      ejaan.forEach(k => {
+        const salah = String(k.salah || '').trim(), benar = String(k.benar || '').trim();
+        if (!salah || !benar) return;
+        const esc = salah.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        s = s.replace(new RegExp(`(^|[^A-Za-z0-9])${esc}(?=$|[^A-Za-z0-9])`, 'gi'), (_, pre) => pre + benar);
+      });
+      return s;
+    }
+    // Kunci = unit + judul_lapor persis seperti yang disimpan entri (lhv2KeEntry: unit_lapor = p.unit,
+    // judul_lapor = p.equipment || p.judul). Dicoba juga teks asli sebelum koreksi ejaan.
+    function lhCariKamus(p, kamus, eqList) {
+      const rows = kamus?.equipment || [];
+      if (!rows.length) return null;
+      const ku = lhKunci(p.unit);
+      const kts = [...new Set([lhKunci(p.equipment || p.judul), lhKunci(p._teksAsli)])].filter(Boolean);
+      const layak = id => (eqList || []).some(e => e.id === id && e.status_operasi !== 'Scrap');
+      for (const kt of kts) {
+        const r = rows.find(x => x.kunci_unit === ku && x.kunci_teks === kt);
+        if (r) return (!r.ambigu && layak(r.equipment_id)) ? { id: r.equipment_id, alasan: 'kamus' } : null;
+      }
+      // Unit beda / kosong: dipakai hanya kalau SEMUA pasangan dgn tulisan itu sepakat ke 1 equipment
+      for (const kt of kts) {
+        const rs = rows.filter(x => x.kunci_teks === kt);
+        if (rs.length && rs.every(x => !x.ambigu && x.equipment_id === rs[0].equipment_id) && layak(rs[0].equipment_id)) {
+          return { id: rs[0].equipment_id, alasan: 'kamus' };
+        }
+      }
+      return null;
+    }
+
+    let lhKamusTab = 'equipment', lhKamusCariTeks = '';
+    async function lhOpenKamus() {
+      await lhEnsureEquipmentList();
+      const k = await lhEnsureKamus(true);
+      if (!k.siap) { toast('Tabel Kamus belum dibuat — jalankan fase46_kamus_laporan.sql di Supabase SQL Editor dulu.', 'warn'); return; }
+      openModal({
+        title: '📖 Kamus Laporan Harian',
+        maxWidth: 'max-w-5xl',
+        body: `<div id="lhk-body"></div>`,
+        footer: `<button onclick="closeModal()" class="px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-100 text-sm font-medium">Tutup</button>`,
+      });
+      lhRenderKamus();
+    }
+    window.lhOpenKamus = lhOpenKamus;
+
+    function lhKamusEqLabel(id) {
+      const e = (lhEquipmentList || []).find(x => x.id === id);
+      return e ? e.tag_number : '(equipment terhapus)';
+    }
+    function lhKamusResolveEq(val) {
+      const tag = String(val || '').split(' — ')[0].trim().toLowerCase();
+      return tag ? (lhEquipmentList || []).find(e => String(e.tag_number).toLowerCase() === tag) || null : null;
+    }
+
+    function lhRenderKamus() {
+      const host = document.getElementById('lhk-body');
+      if (!host || !lhKamus) return;
+      const nAmbigu = lhKamus.equipment.filter(x => x.ambigu).length;
+      const tab = (id, label) => `<button onclick="lhKamusSetTab('${id}')" class="px-3 py-1.5 rounded-lg text-sm font-semibold ${lhKamusTab === id ? 'bg-navy text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">${label}</button>`;
+      const inp = 'border border-slate-300 rounded-lg px-2 py-1 text-xs outline-none focus:ring-2 focus:ring-navy';
+      host.innerHTML = `
+        <div class="space-y-3">
+          <div class="flex gap-2 flex-wrap">
+            ${tab('equipment', `Tulisan → Equipment (${lhKamus.equipment.length}${nAmbigu ? `, ⚠️ ${nAmbigu}` : ''})`)}
+            ${tab('ejaan', `Koreksi Ejaan (${lhKamus.ejaan.length})`)}
+          </div>
+          <datalist id="lhk-eq-dl">${(lhEquipmentList || []).filter(e => e.status_operasi !== 'Scrap').map(e => `<option value="${escapeHtml(e.tag_number)} — ${escapeHtml(e.nama_equipment || '')}"></option>`).join('')}</datalist>
+          ${lhKamusTab === 'equipment' ? `
+            <p class="text-xs text-slate-500">Saat <b>Tempel Laporan</b>, tulisan di laporan dicocokkan ke equipment lewat daftar ini. Kamus <b>belajar sendiri</b>: tiap laporan disimpan <b>Final</b>, pasangan unit + tulisan → equipment yang dipilih ikut dicatat.
+              Baris <b class="text-amber-700">⚠️ Ambigu</b> = tulisan yang sama pernah dipakai untuk equipment berbeda, jadi <b>tidak dipakai otomatis</b> — pilih equipment yang benar (atau hapus kalau memang bisa beda-beda).
+              Equipment yang diubah di sini ditandai <b>✋ manual</b> dan tidak ditimpa laporan berikutnya.</p>
+            <div class="flex flex-wrap items-end gap-2 bg-slate-50 border border-slate-200 rounded-lg p-2">
+              <div><label class="block text-[11px] text-slate-500">Unit di laporan (boleh kosong)</label><input id="lhk-new-unit" class="${inp} w-36" placeholder="mis. HSSE / BW KB150A"></div>
+              <div class="flex-1 min-w-[160px]"><label class="block text-[11px] text-slate-500">Tulisan di laporan</label><input id="lhk-new-teks" class="${inp} w-full" placeholder="mis. Fire pump Ziegler"></div>
+              <div class="flex-1 min-w-[180px]"><label class="block text-[11px] text-slate-500">Equipment</label><input id="lhk-new-eq" list="lhk-eq-dl" class="${inp} w-full" placeholder="ketik tag…"></div>
+              <button onclick="lhKamusTambah()" class="px-3 py-1.5 rounded-lg bg-navy text-white text-xs font-semibold">+ Tambah</button>
+            </div>
+            <input oninput="lhKamusSetCari(this.value)" value="${escapeHtml(lhKamusCariTeks)}" placeholder="🔍 Cari tulisan / unit / tag…" class="${inp} w-full sm:w-72">
+            <div id="lhk-tabel"></div>
+          ` : `
+            <p class="text-xs text-slate-500">Dirapikan <b>sebelum</b> dicocokkan ke equipment, per kata utuh (huruf besar/kecil diabaikan). Contoh: <code>carier</code> → <code>carrier</code>. Teks asli tetap tercatat di laporan.</p>
+            <div class="flex flex-wrap items-end gap-2 bg-slate-50 border border-slate-200 rounded-lg p-2">
+              <div class="flex-1 min-w-[140px]"><label class="block text-[11px] text-slate-500">Tulisan salah</label><input id="lhk-ej-salah" class="${inp} w-full"></div>
+              <div class="flex-1 min-w-[140px]"><label class="block text-[11px] text-slate-500">Tulisan benar</label><input id="lhk-ej-benar" class="${inp} w-full"></div>
+              <button onclick="lhKamusTambahEjaan()" class="px-3 py-1.5 rounded-lg bg-navy text-white text-xs font-semibold">+ Tambah</button>
+            </div>
+            <div class="overflow-x-auto"><table class="w-full text-xs">
+              <thead><tr class="bg-slate-50 text-left text-slate-600"><th class="px-2 py-1.5">Tulisan salah</th><th class="px-2 py-1.5">Tulisan benar</th><th class="px-2 py-1.5 w-20"></th></tr></thead>
+              <tbody>${lhKamus.ejaan.map(k => `<tr class="border-t border-slate-100">
+                <td class="px-2 py-1.5 font-mono">${escapeHtml(k.salah)}</td><td class="px-2 py-1.5 font-mono">${escapeHtml(k.benar)}</td>
+                <td class="px-2 py-1.5 text-right"><button onclick="lhKamusHapus('ejaan','${k.id}', this)" class="text-red-600 hover:underline">Hapus</button></td></tr>`).join('')
+                || '<tr><td colspan="3" class="px-2 py-4 text-center text-slate-400">Belum ada koreksi ejaan.</td></tr>'}</tbody>
+            </table></div>
+          `}
+        </div>`;
+      if (lhKamusTab === 'equipment') lhRenderKamusTabel();
+    }
+    function lhRenderKamusTabel() {
+      const host = document.getElementById('lhk-tabel');
+      if (!host) return;
+      const q = lhKamusCariTeks.trim().toLowerCase();
+      const rows = lhKamus.equipment
+        .filter(x => !q || [x.contoh_unit, x.contoh_teks, lhKamusEqLabel(x.equipment_id)].join(' ').toLowerCase().includes(q))
+        .sort((a, b) => (b.ambigu - a.ambigu) || String(a.contoh_teks).localeCompare(String(b.contoh_teks)));
+      const sumberLbl = { histori: '📚 histori', belajar: '🧠 belajar', manual: '✋ manual' };
+      host.innerHTML = `<div class="overflow-x-auto max-h-[55vh] overflow-y-auto border border-slate-200 rounded-lg"><table class="w-full text-xs">
+        <thead class="sticky top-0 bg-slate-50"><tr class="text-left text-slate-600">
+          <th class="px-2 py-1.5">Unit</th><th class="px-2 py-1.5">Tulisan di laporan</th><th class="px-2 py-1.5">Equipment</th>
+          <th class="px-2 py-1.5 text-center">Dipakai</th><th class="px-2 py-1.5">Sumber</th><th class="px-2 py-1.5 w-16"></th></tr></thead>
+        <tbody>${rows.map(x => `<tr class="border-t border-slate-100 ${x.ambigu ? 'bg-amber-50' : ''}">
+          <td class="px-2 py-1.5 text-slate-600">${escapeHtml(x.contoh_unit || '—')}</td>
+          <td class="px-2 py-1.5 font-semibold">${escapeHtml(x.contoh_teks)}${x.ambigu ? ' <span class="text-amber-700 font-bold" title="Pernah dipakai untuk equipment berbeda — tidak dipakai otomatis">⚠️ Ambigu</span>' : ''}</td>
+          <td class="px-2 py-1.5"><input list="lhk-eq-dl" value="${escapeHtml(lhKamusEqLabel(x.equipment_id))}" onchange="lhKamusSetEq('${x.id}', this)" class="border border-slate-300 rounded px-1.5 py-0.5 text-xs w-44"></td>
+          <td class="px-2 py-1.5 text-center">${x.jumlah_pakai}×${x.terakhir_dipakai ? `<div class="text-[10px] text-slate-400">${fmtDate(x.terakhir_dipakai)}</div>` : ''}</td>
+          <td class="px-2 py-1.5 text-slate-500 whitespace-nowrap">${sumberLbl[x.sumber] || x.sumber}</td>
+          <td class="px-2 py-1.5 text-right"><button onclick="lhKamusHapus('equipment','${x.id}', this)" class="text-red-600 hover:underline">Hapus</button></td>
+        </tr>`).join('') || '<tr><td colspan="6" class="px-2 py-4 text-center text-slate-400">Tidak ada yang cocok.</td></tr>'}</tbody>
+      </table></div>`;
+    }
+    window.lhKamusSetTab = (t) => { lhKamusTab = t; lhRenderKamus(); };
+    window.lhKamusSetCari = (v) => { lhKamusCariTeks = v || ''; lhRenderKamusTabel(); };
+
+    window.lhKamusSetEq = async (id, el) => {
+      const eq = lhKamusResolveEq(el.value);
+      const row = lhKamus.equipment.find(x => x.id === id);
+      if (!eq) { toast('Equipment tidak ditemukan — pilih dari daftar (ketik tag).', 'warn'); el.value = lhKamusEqLabel(row?.equipment_id); return; }
+      const { error } = await state.supabase.from('kamus_equipment_laporan')
+        .update({ equipment_id: eq.id, ambigu: false, sumber: 'manual', updated_by: state.user.id }).eq('id', id);
+      if (error) { toast('Gagal simpan: ' + error.message, 'error'); return; }
+      Object.assign(row, { equipment_id: eq.id, ambigu: false, sumber: 'manual' });
+      toast(`Kamus: "${row.contoh_teks}" → ${eq.tag_number}`, 'success');
+      lhRenderKamus();
+    };
+
+    window.lhKamusTambah = async () => {
+      const unit = document.getElementById('lhk-new-unit')?.value.trim() || '';
+      const teks = document.getElementById('lhk-new-teks')?.value.trim() || '';
+      const eq = lhKamusResolveEq(document.getElementById('lhk-new-eq')?.value);
+      if (!lhKunci(teks)) { toast('Isi tulisan di laporan.', 'warn'); return; }
+      if (!eq) { toast('Pilih equipment dari daftar (ketik tag).', 'warn'); return; }
+      const { error } = await state.supabase.from('kamus_equipment_laporan').upsert({
+        kunci_unit: lhKunci(unit), kunci_teks: lhKunci(teks), contoh_unit: unit || null, contoh_teks: teks,
+        equipment_id: eq.id, ambigu: false, sumber: 'manual', updated_by: state.user.id,
+      }, { onConflict: 'kunci_unit,kunci_teks' });
+      if (error) { toast('Gagal simpan: ' + error.message, 'error'); return; }
+      await lhEnsureKamus(true);
+      toast(`Kamus ditambah: "${teks}" → ${eq.tag_number}`, 'success');
+      lhRenderKamus();
+    };
+
+    window.lhKamusTambahEjaan = async () => {
+      const salah = document.getElementById('lhk-ej-salah')?.value.trim() || '';
+      const benar = document.getElementById('lhk-ej-benar')?.value.trim() || '';
+      if (!salah || !benar) { toast('Isi tulisan salah dan tulisan benar.', 'warn'); return; }
+      if (salah.toLowerCase() === benar.toLowerCase()) { toast('Tulisan salah dan benar sama.', 'warn'); return; }
+      const { error } = await state.supabase.from('kamus_koreksi_ejaan').insert({ salah, benar, created_by: state.user.id });
+      if (error) { toast(/duplicate|unique/i.test(error.message) ? `"${salah}" sudah ada di daftar.` : 'Gagal simpan: ' + error.message, 'error'); return; }
+      await lhEnsureKamus(true);
+      toast(`Koreksi ejaan ditambah: ${salah} → ${benar}`, 'success');
+      lhRenderKamus();
+    };
+
+    // Hapus pakai klik dua kali (tanpa dialog konfirmasi — dialog akan menutup modal Kamus)
+    window.lhKamusHapus = async (jenis, id, btn) => {
+      if (btn && btn.dataset.yakin !== '1') {
+        btn.dataset.yakin = '1'; btn.textContent = 'Yakin hapus?'; btn.classList.add('font-bold');
+        setTimeout(() => { if (btn.isConnected) { btn.dataset.yakin = ''; btn.textContent = 'Hapus'; btn.classList.remove('font-bold'); } }, 4000);
+        return;
+      }
+      const tabel = jenis === 'ejaan' ? 'kamus_koreksi_ejaan' : 'kamus_equipment_laporan';
+      const { error } = await state.supabase.from(tabel).delete().eq('id', id);
+      if (error) { toast('Gagal hapus: ' + error.message, 'error'); return; }
+      await lhEnsureKamus(true);
+      toast('Dihapus dari Kamus.', 'success');
+      lhRenderKamus();
+    };
+
     function lhv2FlagHtml(flags) {
       return (flags || []).map(f => `<div class="text-[11px] ${f.level === 'kurang' ? 'text-red-700' : 'text-amber-700'}">${f.level === 'kurang' ? '⛔' : '⚠️'} ${escapeHtml(f.pesan)}</div>`).join('');
     }
@@ -18721,12 +18919,24 @@
       const btn = document.getElementById('lhv2-buat');
       if (!teks.trim()) { toast('Tempel teks laporan dulu.', 'warn'); return; }
       await lhEnsureEquipmentList();
+      const kamus = await lhEnsureKamus(true);
       const r = window.LaporanHarianV2.parseLaporan(teks);
-      // Cocokkan ke master equipment (hanya kalau satu kandidat jelas — tidak menebak)
+      // Cocokkan ke master equipment (hanya kalau satu kandidat jelas — tidak menebak).
+      // Urutan: SN sama → 📖 Kamus (pasangan yang sudah dikonfirmasi admin di laporan final) → kode tag / nama mirip.
       r.pekerjaan.forEach(p => {
-        p._match = window.LaporanHarianV2.cocokkanEquipment(p, lhEquipmentList || [], state.parentUnits || []);
+        p._teksAsli = p.equipment || p.judul;
+        if (kamus.ejaan.length) {
+          const eqB = lhTerapkanEjaan(p.equipment, kamus.ejaan), juB = lhTerapkanEjaan(p.judul, kamus.ejaan);
+          if (eqB !== p.equipment || juB !== p.judul) { p.equipment = eqB; p.judul = juB; p._dirapikan = true; }
+          if (!p.unit_rig && p.unit) p.unit = lhTerapkanEjaan(p.unit, kamus.ejaan);
+        }
+        const m = window.LaporanHarianV2.cocokkanEquipment(p, lhEquipmentList || [], state.parentUnits || []);
+        const mk = (!m || m.alasan !== 'SN sama') ? lhCariKamus(p, kamus, lhEquipmentList) : null;
+        p._match = mk || m;
         if (!p._match) p.flags.push({ level: 'cek', kode: 'equipment_belum_cocok', pesan: 'Belum dicocokkan ke master equipment — pilih di kartu' });
       });
+      const nCocok = r.pekerjaan.filter(p => p._match).length;
+      const nKamus = r.pekerjaan.filter(p => p._match?.alasan === 'kamus').length;
       // Pekerjaan yang masih open di laporan sebelumnya tapi tidak muncul hari ini
       r._hilang = [];
       if (r.tanggal) {
@@ -18754,6 +18964,7 @@
             (${r.pekerjaan.filter(p => p.tipe === 'BARU').length} baru, ${r.pekerjaan.filter(p => p.tipe === 'LANJUT').length} lanjut, ${r.pekerjaan.filter(p => p.status === 'Selesai').length} selesai)</div>
           <div class="text-xs"><span class="text-red-700 font-semibold">⛔ Isian kurang: ${nKurang}</span> · <span class="text-amber-700 font-semibold">⚠️ Perlu dicek: ${nCek}</span>
             <span class="text-slate-400">— bisa dilengkapi di kartu draft sebelum Simpan Final</span></div>
+          ${r.pekerjaan.length ? `<div class="text-xs text-slate-600">Equipment cocok otomatis: <b>${nCocok}/${r.pekerjaan.length}</b>${nKamus ? ` <span class="text-emerald-700">(📖 ${nKamus} dari Kamus)</span>` : ''}</div>` : ''}
           ${lhv2FlagHtml(r.flags)}
           ${r._hilang.length ? `<div class="text-[11px] text-amber-700">⚠️ Masih open di laporan ${fmtDate(r._prevTanggal)} tapi tidak muncul hari ini: ${r._hilang.map(escapeHtml).join('; ')}</div>` : ''}
           <div class="max-h-72 overflow-y-auto divide-y divide-slate-100">
@@ -18765,7 +18976,8 @@
                   <span class="font-semibold">${escapeHtml([p.unit_rig ? p.unit : null, p.equipment].filter(Boolean).join(' – ') || p.judul)}</span>
                   ${p.jenis ? `<span class="text-slate-500">${escapeHtml(p.jenis)}${p.is_ts ? ' (TS)' : ''}</span>` : ''}
                   ${p.status ? `<span class="px-1.5 rounded text-[10px] font-semibold ${LHV2_STATUS_CLS[p.status]}">${p.status}${p.progress != null ? ' ' + p.progress + '%' : ''}</span>` : ''}
-                  ${p._match ? `<span class="text-[10px] text-emerald-700">↔ ${escapeHtml(eqName(p._match.id))}</span>` : ''}
+                  ${p._match ? `<span class="text-[10px] text-emerald-700" title="Dicocokkan lewat: ${escapeHtml(p._match.alasan || '')}">↔ ${escapeHtml(eqName(p._match.id))}${p._match.alasan === 'kamus' ? ' 📖' : ''}</span>` : ''}
+                  ${p._dirapikan ? `<span class="text-[10px] text-slate-400" title="Ejaan dirapikan lewat Kamus">✏️ dari "${escapeHtml(p._teksAsli || '')}"</span>` : ''}
                 </div>
                 ${lhv2FlagHtml(p.flags)}
               </div>`).join('')}
