@@ -315,7 +315,7 @@
       kategoriKaidah: [],   // fase42: kaidah tag/nama → kategori yang boleh
       // Equipment view state
       equipmentList: [],
-      equipmentFilters: { parent_unit_id: '', kategori_id: '', status_operasi: '', tipe_kepemilikan: '' },
+      equipmentFilters: { parent_unit_id: '', kategori_id: '', status_operasi: '', tipe_kepemilikan: '', perawatan_oleh: '' },
       equipmentSearch: '',
       equipmentSort: { field: 'tag_number', dir: 'asc' },
       currentEquipmentId: null,
@@ -366,6 +366,9 @@
         { name: 'kategori_id',         label: 'Kategori *',         type: 'select-category', required: true },
         { name: 'parent_equipment_id', label: 'Parent Equipment',   type: 'select-parent-equipment', placeholder: 'opsional — pilih kalau ini komponen dari equipment lain (mis. Drawwork → Mobile Rig)' },
         { name: 'tipe_kepemilikan',    label: 'Tipe Kepemilikan',   type: 'select', options: ['Permanent','Mobile-Backup'] },
+        // fase48: RAM = dirawat tim RAM (default). USER = dirawat User — tidak masuk jadwal/alert/Realisasi PM RAM,
+        // PLO & sertifikat tetap dipantau RAM (Maman 2026-12-09).
+        { name: 'perawatan_oleh',      label: 'Perawatan oleh',     type: 'select', options: [['RAM','RAM'],['USER','User (bukan RAM)']] },
       ]},
       { section: 'B. Spesifikasi', fields: [
         { name: 'brand',               label: 'Brand',             type: 'text' },
@@ -862,12 +865,13 @@
     async function fetchEquipmentList() {
       let q = state.supabase
         .from('equipment')
-        .select('id, tag_number, nama_equipment, kategori_id, assigned_unit_id, tipe_kepemilikan, status_operasi, kondisi_fisik, brand, model, serial_number, next_maintenance_date, skpi_end_date, tgl_expired_sertifikat, cof_score, kategori_aset, criticality, status_integrity');
+        .select('id, tag_number, nama_equipment, kategori_id, assigned_unit_id, tipe_kepemilikan, perawatan_oleh, status_operasi, kondisi_fisik, brand, model, serial_number, next_maintenance_date, skpi_end_date, tgl_expired_sertifikat, cof_score, kategori_aset, criticality, status_integrity');
       const f = state.equipmentFilters;
       if (f.parent_unit_id) q = q.eq('assigned_unit_id', Number(f.parent_unit_id));
       if (f.kategori_id)    q = q.eq('kategori_id',      Number(f.kategori_id));
       if (f.status_operasi) q = q.eq('status_operasi',   f.status_operasi);
       if (f.tipe_kepemilikan) q = q.eq('tipe_kepemilikan', f.tipe_kepemilikan);
+      if (f.perawatan_oleh) q = q.eq('perawatan_oleh', f.perawatan_oleh);
       const s = (state.equipmentSearch || '').trim();
       if (s) q = q.or(`tag_number.ilike.%${s}%,nama_equipment.ilike.%${s}%,serial_number.ilike.%${s}%`);
       q = q.order(state.equipmentSort.field, { ascending: state.equipmentSort.dir === 'asc' });
@@ -1104,8 +1108,9 @@
         .or('running_hours.gt.0,pm_max_interval_days.not.is.null')
         .neq('pm_type', 'km')
         .neq('pm_type', 'plo')   // exclude PLO dari analisa PM-jam
-        .neq('pm_type', 'time'); // basis WAKTU punya panel sendiri (fetchPMDueByTime) — interval jam-nya
+        .neq('pm_type', 'time')  // basis WAKTU punya panel sendiri (fetchPMDueByTime) — interval jam-nya
                                  // kosong, jadi dulu dihitung default 250 HM & numpuk di list ini (2026-11-20)
+        .neq('perawatan_oleh', 'USER'); // dirawat User → bukan jadwal PM RAM (fase48)
       if (error) throw error;
       const generic = (data || [])
         .map(e => {
@@ -1217,7 +1222,8 @@
       const { data, error } = await state.supabase
         .from('equipment')
         .select('id, tag_number, nama_equipment, assigned_unit_id, status_operasi, running_hours, last_pm_hours, last_pm_date, pm_interval_hours, pm_type, pm_max_interval_days, pm_cycle_count, goh_interval_hours')
-        .eq('pm_type', 'km');
+        .eq('pm_type', 'km')
+        .neq('perawatan_oleh', 'USER');  // fase48
       if (error) throw error;
       return (data || [])
         .map(e => {
@@ -1249,7 +1255,8 @@
       const { data, error } = await state.supabase
         .from('equipment')
         .select('id, tag_number, nama_equipment, assigned_unit_id, status_operasi, last_pm_date, pm_max_interval_days, pm_interval_months, pm_type')
-        .eq('pm_type', 'time');
+        .eq('pm_type', 'time')
+        .neq('perawatan_oleh', 'USER');  // fase48
       if (error) throw error;
       const rows = (data || []).filter(e => !['Down', 'Scrap'].includes(e.status_operasi) && !excludeTags.includes(e.tag_number));
       const due = [], undated = [];
@@ -1319,7 +1326,8 @@
         .select('id, tag_number, nama_equipment, assigned_unit_id, running_hours, toh_interval_hours, goh_interval_hours, economic_life_hours, last_toh_hours, last_goh_hours, pm_type')
         .gt('running_hours', 0)
         .neq('pm_type', 'km')
-        .neq('pm_type', 'plo');  // exclude PLO dari analisa overhaul-jam
+        .neq('pm_type', 'plo')   // exclude PLO dari analisa overhaul-jam
+        .neq('perawatan_oleh', 'USER');  // fase48
       if (error) throw error;
       const out = [];
       (data || []).forEach(e => {
@@ -4880,6 +4888,7 @@
         if (f.kategori_id)    q = q.eq('kategori_id',      Number(f.kategori_id));
         if (f.status_operasi) q = q.eq('status_operasi',   f.status_operasi);
         if (f.tipe_kepemilikan) q = q.eq('tipe_kepemilikan', f.tipe_kepemilikan);
+        if (f.perawatan_oleh) q = q.eq('perawatan_oleh', f.perawatan_oleh);
         const s = (state.equipmentSearch || '').trim();
         if (s) q = q.or(`tag_number.ilike.%${s}%,nama_equipment.ilike.%${s}%,serial_number.ilike.%${s}%`);
         q = q.order('tag_number');
@@ -4897,6 +4906,7 @@
           'Kategori': getCategoryName(eq.kategori_id),
           'Parent Unit': getParentUnitName(eq.assigned_unit_id),
           'Tipe Kepemilikan': eq.tipe_kepemilikan,
+          'Perawatan oleh': eq.perawatan_oleh === 'USER' ? 'User' : 'RAM',
           'Brand': eq.brand,
           'Model': eq.model,
           'Serial Number': eq.serial_number,
@@ -7740,7 +7750,7 @@
         state.categories.map(c => `<option value="${c.id}" ${state.equipmentFilters.kategori_id == c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`)
       ).join('');
       const isAdmin = state.profile.role === 'admin';
-      const hasActiveFilter = !!(state.equipmentSearch || state.equipmentFilters.parent_unit_id || state.equipmentFilters.kategori_id || state.equipmentFilters.status_operasi || state.equipmentFilters.tipe_kepemilikan);
+      const hasActiveFilter = !!(state.equipmentSearch || state.equipmentFilters.parent_unit_id || state.equipmentFilters.kategori_id || state.equipmentFilters.status_operasi || state.equipmentFilters.tipe_kepemilikan || state.equipmentFilters.perawatan_oleh);
 
       div.innerHTML = `
         <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
@@ -7775,6 +7785,11 @@
               <option value="Permanent" ${state.equipmentFilters.tipe_kepemilikan==='Permanent'?'selected':''}>Permanent</option>
               <option value="Mobile-Backup" ${state.equipmentFilters.tipe_kepemilikan==='Mobile-Backup'?'selected':''}>Mobile-Backup</option>
             </select>
+            <select id="filter-rawat" class="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
+              <option value="">Semua Perawatan</option>
+              <option value="RAM" ${state.equipmentFilters.perawatan_oleh==='RAM'?'selected':''}>🔧 Dirawat RAM</option>
+              <option value="USER" ${state.equipmentFilters.perawatan_oleh==='USER'?'selected':''}>👷 Dirawat User</option>
+            </select>
           </div>
           <div class="flex items-center justify-between gap-2 text-xs">
             <div class="text-slate-500">
@@ -7797,6 +7812,7 @@
         $('#filter-cat').onchange    = e => { state.equipmentFilters.kategori_id    = e.target.value; reloadEquipmentList(); refreshFilterIndicator(); };
         $('#filter-status').onchange = e => { state.equipmentFilters.status_operasi = e.target.value; reloadEquipmentList(); refreshFilterIndicator(); };
         $('#filter-tipe').onchange   = e => { state.equipmentFilters.tipe_kepemilikan = e.target.value; reloadEquipmentList(); refreshFilterIndicator(); };
+        $('#filter-rawat').onchange  = e => { state.equipmentFilters.perawatan_oleh = e.target.value; reloadEquipmentList(); refreshFilterIndicator(); };
       }, 0);
 
       setTimeout(() => reloadEquipmentList(), 0); // tunda sampai elemen masuk DOM
@@ -7804,10 +7820,10 @@
     }
 
     function resetEquipmentFilters() {
-      const hadFilter = state.equipmentSearch || state.equipmentFilters.parent_unit_id || state.equipmentFilters.kategori_id || state.equipmentFilters.status_operasi || state.equipmentFilters.tipe_kepemilikan;
+      const hadFilter = state.equipmentSearch || state.equipmentFilters.parent_unit_id || state.equipmentFilters.kategori_id || state.equipmentFilters.status_operasi || state.equipmentFilters.tipe_kepemilikan || state.equipmentFilters.perawatan_oleh;
       if (!hadFilter) return;
       state.equipmentSearch = '';
-      state.equipmentFilters = { parent_unit_id: '', kategori_id: '', status_operasi: '', tipe_kepemilikan: '' };
+      state.equipmentFilters = { parent_unit_id: '', kategori_id: '', status_operasi: '', tipe_kepemilikan: '', perawatan_oleh: '' };
       // Reset UI inputs tanpa re-render full page
       const s = $('#eq-search'); if (s) s.value = '';
       ['#filter-unit', '#filter-cat', '#filter-status', '#filter-tipe'].forEach(sel => {
@@ -7823,7 +7839,7 @@
       const indicator = document.querySelector('#btn-reset-filter')?.parentElement?.querySelector('div');
       const btn = document.querySelector('#btn-reset-filter');
       if (!indicator || !btn) return;
-      const has = !!(state.equipmentSearch || state.equipmentFilters.parent_unit_id || state.equipmentFilters.kategori_id || state.equipmentFilters.status_operasi || state.equipmentFilters.tipe_kepemilikan);
+      const has = !!(state.equipmentSearch || state.equipmentFilters.parent_unit_id || state.equipmentFilters.kategori_id || state.equipmentFilters.status_operasi || state.equipmentFilters.tipe_kepemilikan || state.equipmentFilters.perawatan_oleh);
       indicator.innerHTML = has
         ? '<span class="inline-flex items-center gap-1 text-safety font-semibold">● Filter aktif</span>'
         : '<span class="text-slate-400">Belum ada filter</span>';
@@ -7877,7 +7893,7 @@
           <td class="px-3 py-2 text-sm text-slate-600 whitespace-nowrap cursor-pointer" onclick="setEquipmentView('detail', '${eq.id}')">${escapeHtml(getCategoryName(eq.kategori_id))}</td>
           <td class="px-3 py-2 text-sm text-slate-600 whitespace-nowrap cursor-pointer" onclick="setEquipmentView('detail', '${eq.id}')">${escapeHtml(getParentUnitName(eq.assigned_unit_id))}</td>
           <td class="px-3 py-2 text-sm cursor-pointer" onclick="setEquipmentView('detail', '${eq.id}')">${statusBadge(eq.status_operasi)}</td>
-          <td class="px-3 py-2 text-sm cursor-pointer" onclick="setEquipmentView('detail', '${eq.id}')">${statusBadge(eq.tipe_kepemilikan)}</td>
+          <td class="px-3 py-2 text-sm cursor-pointer" onclick="setEquipmentView('detail', '${eq.id}')">${statusBadge(eq.tipe_kepemilikan)}${eq.perawatan_oleh === 'USER' ? ' <span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 whitespace-nowrap" title="Dirawat User — tidak masuk jadwal PM RAM">👷 User</span>' : ''}</td>
           <td class="px-3 py-2 text-sm text-slate-600 whitespace-nowrap cursor-pointer" onclick="setEquipmentView('detail', '${eq.id}')">${fmtDate(eq.next_maintenance_date)}</td>
           <td class="px-3 py-2 text-sm cursor-pointer" onclick="setEquipmentView('detail', '${eq.id}')">${eq.cof_score != null ? `<span class="px-1.5 py-0.5 rounded text-xs font-semibold bg-slate-100 text-slate-600">CoF ${eq.cof_score}</span>` : '<span class="text-slate-300 text-xs">—</span>'}</td>
           <td class="px-3 py-2 text-sm cursor-pointer whitespace-nowrap" onclick="setEquipmentView('detail', '${eq.id}', 'air')">${eq.criticality || eq.status_integrity ? `${critBadge(eq.criticality)} ${integBadge(eq.status_integrity)}` : '<span class="text-slate-300 text-xs">—</span>'}</td>
@@ -7979,6 +7995,7 @@
           'Kategori': getCategoryName(eq.kategori_id),
           'Parent Unit': getParentUnitName(eq.assigned_unit_id),
           'Tipe Kepemilikan': eq.tipe_kepemilikan,
+          'Perawatan oleh': eq.perawatan_oleh === 'USER' ? 'User' : 'RAM',
           'Brand': eq.brand, 'Model': eq.model, 'Serial Number': eq.serial_number,
           'Status Operasi': eq.status_operasi, 'Kondisi Fisik': eq.kondisi_fisik,
           'Lokasi Fisik': eq.lokasi_fisik, 'Running Hours': eq.running_hours,
@@ -8196,6 +8213,7 @@
                   ${statusBadge(eq.status_operasi)}
                   ${statusBadge(eq.kondisi_fisik)}
                   ${statusBadge(eq.tipe_kepemilikan)}
+                  ${eq.perawatan_oleh === 'USER' ? '<span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800" title="Tidak masuk jadwal/alert/Realisasi PM RAM. PLO & sertifikat tetap dipantau RAM.">👷 Dirawat User</span>' : ''}
                   <span class="text-xs text-slate-500">${escapeHtml(getCategoryName(eq.kategori_id))}</span>
                   <span class="text-xs text-slate-400">•</span>
                   <span class="text-xs text-slate-500">${escapeHtml(getParentUnitName(eq.assigned_unit_id))}</span>
@@ -19452,7 +19470,7 @@
     async function lhTawarkanCatatPM(entries, tanggalLaporan, laporanId) {
       const ids = [...new Set(entries.map(e => e.equipment_id))];
       const [{ data: eqs, error }, { data: evs }] = await Promise.all([
-        state.supabase.from('equipment').select('id, tag_number, nama_equipment, assigned_unit_id, running_hours, pm_type, pm_interval_hours, pm_max_interval_days, pm_interval_months, last_pm_hours, last_pm_date, pm_cycle_count, goh_interval_hours').in('id', ids),
+        state.supabase.from('equipment').select('id, tag_number, nama_equipment, assigned_unit_id, running_hours, pm_type, pm_interval_hours, pm_max_interval_days, pm_interval_months, last_pm_hours, last_pm_date, pm_cycle_count, goh_interval_hours, perawatan_oleh').in('id', ids),
         state.supabase.from('downtime_events').select('equipment_id, start_at').eq('category', 'pm').in('equipment_id', ids),
       ]);
       if (error) throw error;
@@ -19465,6 +19483,7 @@
         const basis = eq?.pm_type === 'time' ? 'time' : eq?.pm_type === 'km' ? 'km' : eq?.pm_type === 'hours' ? 'hours' : null;
         let lewat = null;
         if (!eq) lewat = 'equipment tidak ditemukan';
+        else if (eq.perawatan_oleh === 'USER') lewat = 'dirawat User — bukan PM RAM';
         else if (CAT_C71_PM_TAGS.includes(eq.tag_number)) lewat = 'Cat C7.1 — catat lewat tombol PM Cat (level Trakindo) di detail equipment';
         else if (!basis) lewat = `tidak punya jadwal PM (${eq.pm_type || 'kosong'})`;
         else if ((evs || []).some(d => d.equipment_id === eq.id && Math.abs(Date.parse(tglWIB(d.start_at)) - Date.parse(tgl)) <= 3 * DAY)) lewat = 'sudah dicatat PM Selesai (±3 hari)';
@@ -22044,7 +22063,7 @@
         'id, tag_number, nama_equipment, assigned_unit_id, kategori_id, status_operasi, status_aset, ' +
         'running_hours, pm_type, pm_interval_hours, pm_interval_months, pm_max_interval_days, ' +
         'last_pm_hours, last_pm_date, pm_cycle_count, toh_interval_hours, last_toh_hours, ' +
-        'goh_interval_hours, last_goh_hours, follow_parent_hm, parent_equipment_id');
+        'goh_interval_hours, last_goh_hours, follow_parent_hm, parent_equipment_id, perawatan_oleh');
       if (error) throw error;
       const rates = await fetchUsageRates(180, new Set((eqs || []).filter(e => e.pm_type === 'km').map(e => e.id)));
       // Median kecepatan asli per kategori (dipakai sebagai asumsi unit sekategori yang datanya kurang)
@@ -22083,6 +22102,7 @@
         if (unitId && String(eq.assigned_unit_id) !== String(unitId)) return;
         const punyaJadwal = ['hours', 'km', 'time'].includes(eq.pm_type) && (Number(eq.pm_interval_hours) > 0 || Number(eq.pm_max_interval_days) > 0 || Number(eq.pm_interval_months) > 0 || Number(eq.toh_interval_hours) > 0 || Number(eq.goh_interval_hours) > 0);
         if (!punyaJadwal) return;
+        if (eq.perawatan_oleh === 'USER') return;   // dirawat User → bukan kegiatan RAM (fase48)
         if (PLAN_EXCLUDED_STATUS.includes(eq.status_operasi) || PLAN_EXCLUDED_ASET.includes(eq.status_aset)) { dikecualikan.push(eq); return; }
 
         // Sumber kecepatan: data asli → ikut HM induk → asumsi kategori (hanya kalau HM sudah pernah terisi)
@@ -22313,7 +22333,7 @@
         const [{ data: eqs, error }, hmTrends] = await Promise.all([
           state.supabase.from('equipment').select(
             'id, tag_number, nama_equipment, assigned_unit_id, kategori_id, ' +
-            'running_hours, pm_type, pm_interval_hours, last_pm_hours, pm_cycle_count, ' +
+            'running_hours, pm_type, pm_interval_hours, last_pm_hours, pm_cycle_count, perawatan_oleh, ' +
             'toh_interval_hours, last_toh_hours, goh_interval_hours, last_goh_hours, ' +
             'economic_life_hours, ' +
             'skpi_end_date, tgl_expired_sertifikat, next_maintenance_date'
@@ -22423,7 +22443,8 @@
           const isCatC71 = CAT_C71_PM_TAGS.includes(eq.tag_number);
           const catNext = isCatC71 ? catNextByEqId[eq.id] : null;
           const pmInt = isCatC71 ? (catNext ? CAT_C71_PM_LADDER[catNext.level].intervalHm : 0) : (Number(eq.pm_interval_hours) || 0);
-          if (pmInt > 0 && rh > 0) {
+          const rawatRAM = eq.perawatan_oleh !== 'USER';  // fase48: dirawat User → PM/TOH/GOH bukan urusan RAM, sertifikat tetap
+          if (rawatRAM && pmInt > 0 && rh > 0) {
             const sisa = isCatC71 ? catNext.remaining : (pmInt - (rh - (Number(eq.last_pm_hours) || 0)));
             if (sisa < pmInt * 1.2) { // sampai 20% over limit
               // Level PM (PM3/PM4/PM5/PM6) — sama dgn widget Dashboard (fetchPMDueByHours/Km):
@@ -22444,7 +22465,7 @@
 
           // TOH
           const tohInt = Number(eq.toh_interval_hours) || 0;
-          if (tohInt > 0 && rh > 0) {
+          if (rawatRAM && tohInt > 0 && rh > 0) {
             const baseT = Number(eq.last_toh_hours ?? eq.last_goh_hours ?? 0) || 0;
             const sisa = tohInt - (rh - baseT);
             if (sisa < tohInt * 1.2) {
@@ -22460,7 +22481,7 @@
 
           // GOH
           const gohInt = Number(eq.goh_interval_hours) || 0;
-          if (gohInt > 0 && rh > 0) {
+          if (rawatRAM && gohInt > 0 && rh > 0) {
             const baseG = Number(eq.last_goh_hours) || 0;
             const sisa = gohInt - (rh - baseG);
             if (sisa < gohInt * 1.2) {
