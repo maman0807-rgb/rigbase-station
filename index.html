@@ -334,6 +334,11 @@
     // ============================================================
     // 3. KONFIGURASI NAVIGASI
     // ============================================================
+    // Saklar sistem AIR (Pedoman Asset Integrity & Reliability). false = disembunyikan dulu karena tim belum
+    // familiar (permintaan Maman 2026-12-10): tab/menu/kolom AIR hilang & detail kegagalan ISO 14224 TIDAK wajib
+    // saat input/closing downtime. Data AIR di database tetap utuh — ganti ke true untuk memunculkan lagi.
+    const AIR_AKTIF = false;
+
     const NAV_ITEMS = [
       { id: 'dashboard',   label: 'Dashboard',    icon: '📊', group: 'Operasional',  bottomNav: true },
       { id: 'equipment',   label: 'Equipment',    icon: '🔧', group: 'Operasional',  bottomNav: true },
@@ -455,6 +460,7 @@
           emptyLabel: 'kosongkan = otomatis (6 unit induk, 7 kalau punya Parent Equipment)' },
       ]},
     ];
+    if (!AIR_AKTIF) { const j = EQUIPMENT_FIELDS.findIndex(x => x.section.startsWith('J. Klasifikasi AIR')); if (j >= 0) EQUIPMENT_FIELDS.splice(j, 1); }
 
     // ============================================================
     // 3c. SPEC TEMPLATES per kategori (Fase 8 — spec_data JSONB)
@@ -2787,7 +2793,7 @@
             <div id="dash-unit" class="space-y-2">Memuat…</div>
           </div>
         `;
-        renderAirWorklistBanner(div.querySelector('#dash-air-wrap'));
+        if (AIR_AKTIF) renderAirWorklistBanner(div.querySelector('#dash-air-wrap'));
         // Realisasi PM: kunci rencana bulan berjalan (admin, sekali per bulan) lalu tampilkan kartu ringkas.
         // Sengaja tidak ditunggu & terpisah dari Promise.all di bawah — kalau gagal, Dashboard tetap jalan.
         pastikanRencanaPMTerkunci().catch(err => console.warn('Kunci rencana PM:', err.message)).finally(() => renderDashRealisasiPM());
@@ -8048,7 +8054,7 @@
             <div class="text-xs text-slate-500 mt-1 truncate">
               ${escapeHtml(getCategoryName(eq.kategori_id))} • ${escapeHtml(getParentUnitName(eq.assigned_unit_id))}
             </div>
-            ${eq.criticality || eq.status_integrity ? `<div class="flex gap-1 mt-1.5">${eq.criticality ? critBadge(eq.criticality) : ''}${eq.status_integrity ? integBadge(eq.status_integrity) : ''}</div>` : ''}
+            ${AIR_AKTIF && (eq.criticality || eq.status_integrity) ? `<div class="flex gap-1 mt-1.5">${eq.criticality ? critBadge(eq.criticality) : ''}${eq.status_integrity ? integBadge(eq.status_integrity) : ''}</div>` : ''}
           </button>
         </div>
       `).join('');
@@ -8065,7 +8071,7 @@
           <td class="px-3 py-2 text-sm cursor-pointer" onclick="setEquipmentView('detail', '${eq.id}')">${statusBadge(eq.tipe_kepemilikan)}${eq.perawatan_oleh === 'USER' ? ' <span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 whitespace-nowrap" title="Dirawat User — tidak masuk jadwal PM RAM">👷 User</span>' : ''}</td>
           <td class="px-3 py-2 text-sm text-slate-600 whitespace-nowrap cursor-pointer" onclick="setEquipmentView('detail', '${eq.id}')">${fmtDate(eq.next_maintenance_date)}</td>
           <td class="px-3 py-2 text-sm cursor-pointer" onclick="setEquipmentView('detail', '${eq.id}')">${eq.cof_score != null ? `<span class="px-1.5 py-0.5 rounded text-xs font-semibold bg-slate-100 text-slate-600">CoF ${eq.cof_score}</span>` : '<span class="text-slate-300 text-xs">—</span>'}</td>
-          <td class="px-3 py-2 text-sm cursor-pointer whitespace-nowrap" onclick="setEquipmentView('detail', '${eq.id}', 'air')">${eq.criticality || eq.status_integrity ? `${critBadge(eq.criticality)} ${integBadge(eq.status_integrity)}` : '<span class="text-slate-300 text-xs">—</span>'}</td>
+          ${AIR_AKTIF ? `<td class="px-3 py-2 text-sm cursor-pointer whitespace-nowrap" onclick="setEquipmentView('detail', '${eq.id}', 'air')">${eq.criticality || eq.status_integrity ? `${critBadge(eq.criticality)} ${integBadge(eq.status_integrity)}` : '<span class="text-slate-300 text-xs">—</span>'}</td>` : ''}
         </tr>
       `).join('');
       // Action bar (muncul kalau ada selected)
@@ -8104,7 +8110,7 @@
                   <th class="px-3 py-2 text-left text-xs font-bold text-slate-700 uppercase">Tipe</th>
                   <th class="px-3 py-2 text-left text-xs font-bold text-slate-700 uppercase">Next Maint.</th>
                   <th class="px-3 py-2 text-left text-xs font-bold text-slate-700 uppercase">CoF</th>
-                  <th class="px-3 py-2 text-left text-xs font-bold text-slate-700 uppercase" title="Criticality & Status Integrity (Pedoman AIR)">AIR</th>
+                  ${AIR_AKTIF ? '<th class="px-3 py-2 text-left text-xs font-bold text-slate-700 uppercase" title="Criticality & Status Integrity (Pedoman AIR)">AIR</th>' : ''}
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-200">${rows}</tbody>
@@ -8433,7 +8439,7 @@
             <div class="flex border-b border-slate-200 overflow-x-auto">
               ${[
                 ['info','📋 Info'],
-                ['air','🧭 AIR'],
+                ...(AIR_AKTIF ? [['air','🧭 AIR']] : []),
                 ['maintenance','🛠️ Maintenance'],
                 ['sos','🧪 SOS Lab'],
                 ['sertifikasi','📜 Sertifikasi'],
@@ -8585,6 +8591,7 @@
 
     // Bagian "Detail Kegagalan" di form Catat/Edit Downtime
     function airFailureSectionHtml(e, refs) {
+      if (!AIR_AKTIF) return '';
       const inp = 'w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white outline-none focus:ring-2 focus:ring-navy';
       const causeOpts = Object.entries(AIR_CAUSE_GROUP).map(([g, gl]) => {
         const items = refs.causes.filter(c => c.kelompok === g);
@@ -8633,7 +8640,7 @@
     function airCollectFailure() {
       const v = id => (document.getElementById(id)?.value || '').trim() || null;
       const base = document.getElementById('dt-sapnotif') ? { sap_notification_no: v('dt-sapnotif') } : {};
-      if (!document.getElementById('dt-fmode') || !__airRefs?.modes?.length) return { ok: true, payload: base };
+      if (!AIR_AKTIF || !document.getElementById('dt-fmode') || !__airRefs?.modes?.length) return { ok: true, payload: base };
       const cat = v('dt-cat');
       if (!AIR_FAILURE_CATS.includes(cat)) {
         return { ok: true, payload: { ...base, failure_mode: null, failure_cause: null, failure_code: null, komponen_id: null, jenis_corrective: null } };
@@ -17765,8 +17772,8 @@
       if (!state.reliabilityTab) state.reliabilityTab = 'overview';
       const div = document.createElement('div');
       div.className = 'page space-y-4';
-      const pillars = [['reliability', '🛡️ Reliability'], ['availability', '🟢 Availability'], ['trend', '📈 Trend RAM'], ['maintenance', '🛠️ Maintenance'], ['kelayakan', '📋 Kelayakan'], ['air', '🧭 AIR']];
-      if (['admin', 'spv', 'sr_spv', 'astmen'].includes(state.profile?.role)) pillars.push(['lapair', '📊 Laporan AIR']);
+      const pillars = [['reliability', '🛡️ Reliability'], ['availability', '🟢 Availability'], ['trend', '📈 Trend RAM'], ['maintenance', '🛠️ Maintenance'], ['kelayakan', '📋 Kelayakan'], ...(AIR_AKTIF ? [['air', '🧭 AIR']] : [])];
+      if (AIR_AKTIF && ['admin', 'spv', 'sr_spv', 'astmen'].includes(state.profile?.role)) pillars.push(['lapair', '📊 Laporan AIR']);
       if (state.profile?.role === 'admin') pillars.push(['laporan', '📝 Laporan Harian'], ['analisa', '📊 Analisa Laporan'], ['plo', '📄 Laporan PLO']);
       div.innerHTML = `
         <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
@@ -25470,7 +25477,7 @@
               <button onclick="openSosComponentModal('${eq.id}')" class="bg-safety hover:bg-safety-700 text-white px-3 py-1.5 rounded-lg text-sm font-medium">➕ Tambah Component</button>
             </div>` : ''}
           </div>
-          ${eq.criticality ? `<div class="mb-3 rounded-lg p-3 text-xs flex items-center gap-2 flex-wrap ${AIR_CRIT[eq.criticality]?.vital ? 'bg-red-50 border border-red-200 text-red-800' : 'bg-slate-50 border border-slate-200 text-slate-700'}">
+          ${AIR_AKTIF && eq.criticality ? `<div class="mb-3 rounded-lg p-3 text-xs flex items-center gap-2 flex-wrap ${AIR_CRIT[eq.criticality]?.vital ? 'bg-red-50 border border-red-200 text-red-800' : 'bg-slate-50 border border-slate-200 text-slate-700'}">
             🧭 Criticality AIR: ${critBadge(eq.criticality)} ${eq.status_integrity ? `· Integrity: ${integBadge(eq.status_integrity)}` : ''}
             ${AIR_CRIT[eq.criticality]?.vital ? '<span>— <b>Peralatan Vital</b>: hasil SOS abnormal/kritis perlu ditindaklanjuti sebagai prioritas tinggi.</span>' : ''}
           </div>` : ''}
