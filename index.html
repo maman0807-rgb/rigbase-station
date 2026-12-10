@@ -343,6 +343,7 @@
       { id: 'calendar',    label: 'Kalender',    icon: '📅', group: 'Analisa',      srOnly: true },
       { id: 'peka',        label: 'PEKA',         icon: '⚠️', group: 'Analisa',      srOnly: true },
       { id: 'pm-parts',    label: 'PM Parts',     icon: '📦', group: 'Pemeliharaan', adminOnly: true },
+      { id: 'planner-wo',  label: 'WO Planner',   icon: '📨', group: 'Pemeliharaan', srOnly: true },
       { id: 'audit-gudang', label: 'Audit Gudang', icon: '📋', group: 'Pemeliharaan', gudangOnly: true },
       { id: 'categories',  label: 'Kategori',     icon: '🏷️', group: 'Administrasi', adminOnly: true },
       { id: 'users',       label: 'User',         icon: '👥', group: 'Administrasi', adminOnly: true },
@@ -3443,6 +3444,23 @@
           </div>
         `;
         setTimeout(() => renderMaintenanceCalendar(), 0);
+        return div;
+      },
+
+      // -----------------------------------------------------
+      // WO PLANNER (fase49) — WO dari email Planner via Gmail robot
+      // -----------------------------------------------------
+      'planner-wo': () => {
+        const div = document.createElement('div');
+        div.className = 'page max-w-6xl mx-auto space-y-4';
+        div.innerHTML = `
+          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <h3 class="text-xl font-bold text-slate-900 mb-1">📨 WO Planner</h3>
+            <p class="text-sm text-slate-500">WO baru dari Microsoft Planner masuk otomatis (robot Gmail, cek tiap 10 menit). Email hanya berisi No WO, jenis equipment & lokasi — <b>uraian & unit dilengkapi di sini</b> oleh Sr Mekanik ke atas (salin dari Notes task Planner).</p>
+          </div>
+          <div id="pwo-host"><div class="text-slate-400 text-sm">Memuat…</div></div>
+        `;
+        setTimeout(() => renderPlannerWo(), 0);
         return div;
       },
 
@@ -18337,6 +18355,176 @@
       lhEquipmentList = data || [];
       return lhEquipmentList;
     }
+
+    // ============================================================
+    // WO PLANNER (fase49_planner_wo.sql + apps_script/planner_wo_gmail.gs)
+    // ============================================================
+    const PWO_STATUS = {
+      perlu_dilengkapi: { label: 'Perlu dilengkapi', cls: 'bg-amber-100 text-amber-800' },
+      lengkap:          { label: 'Lengkap',          cls: 'bg-blue-100 text-blue-800' },
+      selesai:          { label: 'Selesai',          cls: 'bg-emerald-100 text-emerald-800' },
+      batal:            { label: 'Batal',            cls: 'bg-slate-200 text-slate-600' },
+    };
+    let pwoState = { rows: [], filter: 'aktif', cari: '' };
+    window.pwoState = pwoState;
+
+    async function renderPlannerWo() {
+      const host = document.getElementById('pwo-host');
+      if (!host) return;
+      const [{ data, error }, eqList] = await Promise.all([
+        state.supabase.from('planner_wo').select('*').order('tgl_email', { ascending: false, nullsFirst: false }).limit(1000),
+        lhEnsureEquipmentList(),
+      ]);
+      if (error) {
+        host.innerHTML = `<div class="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800">Gagal memuat WO Planner: ${escapeHtml(error.message)}<br>Kalau tabel belum ada, jalankan <b>fase49_planner_wo.sql</b> di Supabase SQL Editor.</div>`;
+        return;
+      }
+      pwoState.rows = data || [];
+      pwoState.eqById = Object.fromEntries(eqList.map(e => [e.id, e]));
+      pwoDrawList();
+    }
+    window.renderPlannerWo = renderPlannerWo;
+
+    function pwoSetFilter(k, v) { pwoState[k] = v; pwoDrawList(); }
+    window.pwoSetFilter = pwoSetFilter;
+
+    function pwoDrawList() {
+      const host = document.getElementById('pwo-host');
+      if (!host) return;
+      const bisaEdit = isSrMekanikOrAbove();  // Sr Mekanik ke atas (termasuk admin) boleh melengkapi WO
+      const q = pwoState.cari.trim().toLowerCase();
+      const cnt = s => pwoState.rows.filter(r => r.status === s).length;
+      const rows = pwoState.rows.filter(r => {
+        if (pwoState.filter === 'aktif' && !['perlu_dilengkapi', 'lengkap'].includes(r.status)) return false;
+        if (pwoState.filter !== 'aktif' && pwoState.filter !== 'semua' && r.status !== pwoState.filter) return false;
+        if (!q) return true;
+        const eq = pwoState.eqById[r.equipment_id];
+        return [r.nomor_wo, r.judul_task, r.lokasi, r.jenis_equipment, r.uraian, eq?.tag_number, eq?.nama_equipment]
+          .some(v => String(v || '').toLowerCase().includes(q));
+      });
+      const btn = (k, label) => `<button onclick="pwoSetFilter('filter','${k}')" class="px-3 py-1.5 rounded-lg text-sm font-medium ${pwoState.filter === k ? 'bg-navy text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${label}</button>`;
+      host.innerHTML = `
+        <div class="bg-white rounded-xl border border-slate-200 shadow-sm">
+          <div class="p-3 flex flex-wrap gap-2 items-center border-b border-slate-200">
+            ${btn('aktif', 'Aktif')}
+            ${btn('perlu_dilengkapi', `Perlu dilengkapi (${cnt('perlu_dilengkapi')})`)}
+            ${btn('lengkap', `Lengkap (${cnt('lengkap')})`)}
+            ${btn('selesai', `Selesai (${cnt('selesai')})`)}
+            ${btn('batal', `Batal (${cnt('batal')})`)}
+            ${btn('semua', `Semua (${pwoState.rows.length})`)}
+            <input type="search" placeholder="Cari No WO / lokasi / unit…" value="${escapeHtml(pwoState.cari)}"
+              oninput="pwoState.cari=this.value; clearTimeout(window._pwoT); window._pwoT=setTimeout(()=>{pwoDrawList(); const el=document.getElementById('pwo-cari'); if(el){el.focus(); el.setSelectionRange(el.value.length, el.value.length);}},250)"
+              id="pwo-cari" class="ml-auto border border-slate-300 rounded-lg px-3 py-1.5 text-sm w-full sm:w-64">
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead class="bg-slate-50 text-slate-600 text-xs uppercase">
+                <tr><th class="text-left px-3 py-2">No WO</th><th class="text-left px-3 py-2">Masuk</th><th class="text-left px-3 py-2">Jenis / Lokasi</th><th class="text-left px-3 py-2">Uraian</th><th class="text-left px-3 py-2">Unit</th><th class="text-left px-3 py-2">Status</th>${bisaEdit ? '<th></th>' : ''}</tr>
+              </thead>
+              <tbody>
+                ${rows.length ? rows.map(r => {
+                  const eq = pwoState.eqById[r.equipment_id];
+                  const st = PWO_STATUS[r.status] || { label: r.status, cls: 'bg-slate-100' };
+                  return `<tr class="border-b border-slate-100 hover:bg-slate-50">
+                    <td class="px-3 py-2 font-mono font-semibold">${escapeHtml(r.nomor_wo)}</td>
+                    <td class="px-3 py-2 whitespace-nowrap">${r.tgl_email ? fmtDate(r.tgl_email) : '-'}<div class="text-[11px] text-slate-400">${escapeHtml(r.penugas || '')}</div></td>
+                    <td class="px-3 py-2">${escapeHtml(r.jenis_equipment || '-')}<div class="text-[11px] text-slate-500">${escapeHtml(r.lokasi || '')}${r.bucket ? ' · ' + escapeHtml(r.bucket) : ''}</div></td>
+                    <td class="px-3 py-2 max-w-xs">${r.uraian ? escapeHtml(r.uraian) : '<span class="text-slate-400 italic">belum diisi</span>'}</td>
+                    <td class="px-3 py-2">${eq ? `<button onclick="setEquipmentView('detail','${eq.id}'); navigate('equipment')" class="text-navy font-semibold hover:underline">${escapeHtml(eq.tag_number)}</button>` : '<span class="text-slate-400 italic">-</span>'}</td>
+                    <td class="px-3 py-2"><span class="px-2 py-0.5 rounded-full text-xs font-semibold ${st.cls}">${st.label}</span></td>
+                    ${bisaEdit ? `<td class="px-3 py-2 text-right"><button onclick="pwoEdit('${r.id}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium">✏️ Lengkapi</button></td>` : ''}
+                  </tr>`;
+                }).join('') : `<tr><td colspan="7" class="px-3 py-8 text-center text-slate-400">Belum ada WO${pwoState.filter !== 'semua' ? ' di filter ini' : ''}.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+    window.pwoDrawList = pwoDrawList;
+
+    // Tebak unit dari uraian: tag_number equipment yang muncul di teks (mis. "Vibro-02" → VIBRO-02)
+    function pwoTebakUnit(teks) {
+      const kunci = String(teks || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!kunci) return null;
+      const cocok = (lhEquipmentList || []).filter(e => {
+        const k = String(e.tag_number || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        return k.length >= 4 && kunci.includes(k);
+      }).sort((a, b) => String(b.tag_number).length - String(a.tag_number).length);
+      return cocok[0] || null;
+    }
+
+    function pwoEdit(id) {
+      const r = pwoState.rows.find(x => x.id === id);
+      if (!r) return;
+      const eqList = lhEquipmentList || [];
+      const eq = pwoState.eqById[r.equipment_id];
+      const opt = e => `${e.tag_number} — ${e.nama_equipment || ''}`;
+      openModal({
+        title: `✏️ WO ${r.nomor_wo}`,
+        maxWidth: 'max-w-xl',
+        body: `
+          <div class="space-y-3 text-sm">
+            <div class="bg-slate-50 rounded-lg p-3 text-xs text-slate-600">
+              <div class="font-semibold text-slate-800">${escapeHtml(r.judul_task)}</div>
+              Masuk ${r.tgl_email ? fmtDate(r.tgl_email) : '-'}${r.penugas ? ' · dari ' + escapeHtml(r.penugas) : ''}
+            </div>
+            <label class="block"><span class="font-medium">Uraian pekerjaan</span>
+              <textarea id="pwo-uraian" rows="3" class="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2" placeholder="Salin dari Notes task Planner, mis. penggantian battery 100 AH Vibro-02"
+                oninput="pwoSaranUnit()">${escapeHtml(r.uraian || '')}</textarea></label>
+            <label class="block"><span class="font-medium">Unit / equipment</span>
+              <input id="pwo-unit" list="pwo-eq-list" value="${eq ? escapeHtml(opt(eq)) : ''}" class="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2" placeholder="Ketik tag number…">
+              <datalist id="pwo-eq-list">${eqList.map(e => `<option value="${escapeHtml(opt(e))}"></option>`).join('')}</datalist>
+              <div id="pwo-saran" class="text-xs mt-1"></div></label>
+            <label class="block"><span class="font-medium">Status</span>
+              <select id="pwo-status" class="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2">
+                ${Object.entries(PWO_STATUS).map(([k, v]) => `<option value="${k}" ${r.status === k ? 'selected' : ''}>${v.label}</option>`).join('')}
+              </select>
+              <div class="text-[11px] text-slate-500 mt-1">"Perlu dilengkapi" otomatis jadi "Lengkap" kalau uraian & unit sudah diisi.</div></label>
+            <label class="block"><span class="font-medium">Catatan</span>
+              <input id="pwo-catatan" value="${escapeHtml(r.catatan || '')}" class="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2"></label>
+          </div>`,
+        footer: `<button onclick="closeModal()" class="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-sm">Batal</button>
+                 <button onclick="pwoSimpan('${r.id}')" class="px-4 py-2 rounded-lg bg-navy text-white hover:bg-navy-700 text-sm font-semibold">Simpan</button>`,
+      });
+      pwoSaranUnit();
+    }
+    window.pwoEdit = pwoEdit;
+
+    function pwoSaranUnit() {
+      const box = document.getElementById('pwo-saran');
+      if (!box) return;
+      const unitIsi = document.getElementById('pwo-unit').value.trim();
+      const tebak = pwoTebakUnit(document.getElementById('pwo-uraian').value);
+      if (!tebak || unitIsi) { box.innerHTML = ''; return; }
+      const label = `${tebak.tag_number} — ${tebak.nama_equipment || ''}`;
+      box.innerHTML = `<button type="button" class="text-navy hover:underline" onclick="document.getElementById('pwo-unit').value=${escapeHtml(JSON.stringify(label))}; pwoSaranUnit()">💡 Pakai ${escapeHtml(tebak.tag_number)}?</button>`;
+    }
+    window.pwoSaranUnit = pwoSaranUnit;
+
+    async function pwoSimpan(id) {
+      const r = pwoState.rows.find(x => x.id === id);
+      const uraian = document.getElementById('pwo-uraian').value.trim() || null;
+      const unitTxt = document.getElementById('pwo-unit').value.trim();
+      let equipment_id = null;
+      if (unitTxt) {
+        const tag = unitTxt.split(' — ')[0].trim().toUpperCase();
+        const eq = (lhEquipmentList || []).find(e => String(e.tag_number || '').toUpperCase() === tag);
+        if (!eq) { toast('Unit tidak ditemukan — pilih dari daftar yang muncul saat mengetik.', 'warn'); return; }
+        equipment_id = eq.id;
+      }
+      let status = document.getElementById('pwo-status').value;
+      if (status === 'perlu_dilengkapi' && uraian && equipment_id) status = 'lengkap';
+      const catatan = document.getElementById('pwo-catatan').value.trim() || null;
+      const { error } = await state.supabase.from('planner_wo')
+        .update({ uraian, equipment_id, status, catatan, updated_by: state.user.id })
+        .eq('id', id);
+      if (error) { toast('Gagal simpan: ' + error.message, 'error'); return; }
+      logActivity('planner_wo_updated', 'planner_wo', id, 'WO ' + r.nomor_wo, { status, equipment_id });
+      closeModal();
+      toast(`WO ${r.nomor_wo} tersimpan.`, 'success');
+      renderPlannerWo();
+    }
+    window.pwoSimpan = pwoSimpan;
 
     async function renderLaporanHarianPage(host) {
       host = host || document.getElementById('ram-content');
