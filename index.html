@@ -24,7 +24,7 @@
       if (el) return;
       el = document.createElement('div');
       el.id = 'pwa-offline';
-      el.textContent = '📴 Sedang offline — data baru belum bisa dimuat atau disimpan';
+      el.textContent = '📴 Offline — menampilkan data terakhir yang tersimpan, input belum bisa disimpan';
       el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#F97316;color:#fff;font:600 13px system-ui;text-align:center;padding:6px 8px';
       document.body.appendChild(el);
     }
@@ -2082,7 +2082,15 @@
     // 7. AUTH FLOW
     // ============================================================
     async function checkSession() {
-      const { data: { session } } = await state.supabase.auth.getSession();
+      let { data: { session } } = await state.supabase.auth.getSession();
+      // Offline: token tidak bisa diperbarui, pakai sesi terakhir yang tersimpan di HP
+      if (!session && !navigator.onLine) {
+        try {
+          const key = Object.keys(localStorage).find(k => /^sb-.*-auth-token$/.test(k));
+          const s = key && JSON.parse(localStorage.getItem(key));
+          if (s?.user) session = s;
+        } catch (_) {}
+      }
       if (session?.user) {
         await loadProfile(session.user);
         await loadReferenceData().catch(err => console.warn('Ref data load failed:', err.message));
@@ -2330,6 +2338,7 @@
 
     async function logout() {
       await state.supabase.auth.signOut();
+      navigator.serviceWorker?.controller?.postMessage({ type: 'hapus-data' });
       state.user = null;
       state.profile = null;
       showLogin();
