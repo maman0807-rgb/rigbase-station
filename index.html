@@ -6,6 +6,33 @@
   <meta name="theme-color" content="#1E3A8A" />
   <title>eRAMHoist</title>
 
+  <!-- PWA: bisa dipasang di HP -->
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="eRAMHoist" />
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(e => console.warn('SW gagal:', e)));
+    }
+    // Banner kecil saat sinyal hilang
+    function pwaBannerOffline() {
+      let el = document.getElementById('pwa-offline');
+      if (navigator.onLine) { if (el) el.remove(); return; }
+      if (el) return;
+      el = document.createElement('div');
+      el.id = 'pwa-offline';
+      el.textContent = '📴 Sedang offline — data baru belum bisa dimuat atau disimpan';
+      el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#F97316;color:#fff;font:600 13px system-ui;text-align:center;padding:6px 8px';
+      document.body.appendChild(el);
+    }
+    window.addEventListener('online', pwaBannerOffline);
+    window.addEventListener('offline', pwaBannerOffline);
+    window.addEventListener('load', pwaBannerOffline);
+  </script>
+
   <!-- Tailwind CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -1053,7 +1080,7 @@
     const DASHBOARD_HIDDEN_TAGS = ['ENGINE-MP-H35KD'];
 
     async function fetchDashboardStats() {
-      const { data, error } = await state.supabase.from('equipment').select('status_operasi, assigned_unit_id, kategori_id');
+      const { data, error } = await state.supabase.from('equipment').select('status_operasi, assigned_unit_id, kategori_id, perawatan_oleh');
       if (error) throw error;
       const eq = data || [];
       const byUnit = {};
@@ -1064,6 +1091,9 @@
         down:  eq.filter(e => e.status_operasi === 'Down').length,
         standby: eq.filter(e => e.status_operasi === 'Standby').length,
         repair:  eq.filter(e => e.status_operasi === 'Repair').length,
+        // fase48: dirawat RAM vs User (Scrap tidak dihitung)
+        rawatRam:  eq.filter(e => e.perawatan_oleh !== 'USER' && e.status_operasi !== 'Scrap').length,
+        rawatUser: eq.filter(e => e.perawatan_oleh === 'USER' && e.status_operasi !== 'Scrap').length,
         byUnit,
       };
     }
@@ -2733,8 +2763,9 @@
             <h3 class="text-2xl font-bold text-slate-900 mb-1">👋 Halo, ${escapeHtml(state.profile.full_name || state.profile.email)}</h3>
             <p class="text-base text-slate-600">Role kamu: <span class="font-bold capitalize text-navy">${escapeHtml(state.profile.role)}</span></p>
           </div>
-          <div id="dash-stats" class="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div id="dash-stats" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4">
             ${statCard('Total Equipment', '…', ICONS.wrench,  'bg-blue-100 text-blue-700')}
+            ${statCard('Dirawat RAM',     '…', ICONS.wrench,  'bg-indigo-100 text-indigo-700')}
             ${statCard('Aktif',           '…', ICONS.check,   'bg-green-100 text-green-700')}
             ${statCard('Down',            '…', ICONS.warning, 'bg-red-100 text-red-700')}
             ${statCard('Alert Aktif',     '…', ICONS.bell,    'bg-orange-100 text-orange-700')}
@@ -2832,6 +2863,7 @@
             // Stats
             $('#dash-stats').innerHTML = `
               ${statCard('Total Equipment', fmtNumber(stats.total),   ICONS.wrench,  'bg-blue-100 text-blue-700')}
+              ${statCard('Dirawat RAM', fmtNumber(stats.rawatRam) + `<div class="text-xs font-medium text-slate-500 mt-1">${fmtNumber(stats.rawatUser)} dirawat User · tanpa Scrap</div>`, ICONS.wrench, 'bg-indigo-100 text-indigo-700')}
               ${statCard('Aktif',           fmtNumber(stats.aktif),   ICONS.check,   'bg-green-100 text-green-700')}
               ${statCard('Down',            fmtNumber(stats.down),    ICONS.warning, 'bg-red-100 text-red-700')}
               ${statCard('Warning PM', fmtNumber(due.length + pmKm.length + pmTime.due.length) + (pmHours.length ? ` (${pmHours.length} kritis)` : ''), ICONS.bell, 'bg-orange-100 text-orange-700')}
