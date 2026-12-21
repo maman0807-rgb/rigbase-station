@@ -385,7 +385,7 @@
       { id: 'panduan',     label: 'Panduan e<span class="text-safety">RAM</span>Hoist',  icon: '📖', group: 'Administrasi', srOnly: true },
       { id: 'slides',      label: 'Slide Presentasi',  icon: '🎞️', group: 'Administrasi', srOnly: true, externalUrl: '/PANDUAN_eRAMHoist_slides.html' },
       { id: 'payroll',     label: 'Payroll',      icon: '💰', group: 'Payroll', payrollOnly: true },
-      { id: 'settings',    label: 'Pengaturan',   icon: '⚙️', bottomNav: true },
+      { id: 'settings',    label: 'Pengaturan',   icon: '⚙️' },
     ];
 
     // ============================================================
@@ -2490,7 +2490,46 @@
         btn.onclick = () => navigate(item.id);
         nav.appendChild(btn);
       });
+      // Tombol Menu: buka semua menu (di HP sidebar tidak tampil)
+      const more = document.createElement('button');
+      more.className = 'flex-1 flex flex-col items-center justify-center py-2 text-xs text-slate-500';
+      more.innerHTML = '<span class="text-xl leading-none">☰</span><span class="mt-0.5">Menu</span>';
+      more.onclick = openMobileMenu;
+      nav.appendChild(more);
     }
+
+    function openMobileMenu() {
+      closeMobileMenu();
+      const wrap = document.createElement('div');
+      wrap.id = 'mobile-menu';
+      wrap.className = 'fixed inset-0 z-50 flex flex-col justify-end md:hidden';
+      wrap.innerHTML = '<div class="absolute inset-0 bg-black/40" onclick="closeMobileMenu()"></div>';
+      const panel = document.createElement('div');
+      panel.className = 'relative bg-white rounded-t-2xl max-h-[85vh] overflow-y-auto p-4 pb-8';
+      panel.innerHTML = '<div class="flex items-center justify-between mb-2"><span class="font-bold text-navy">Semua Menu</span><button onclick="closeMobileMenu()" class="p-2 text-slate-500 text-lg">✕</button></div>';
+      let lastGroup = null, grid = null;
+      visibleNavItems().forEach(item => {
+        const g = item.group || 'Lainnya';
+        if (g !== lastGroup) {
+          const h = document.createElement('div');
+          h.className = 'mt-3 mb-1 text-[11px] font-bold uppercase tracking-widest text-slate-400';
+          h.textContent = g;
+          panel.appendChild(h);
+          grid = document.createElement('div');
+          grid.className = 'grid grid-cols-3 gap-2';
+          panel.appendChild(grid);
+          lastGroup = g;
+        }
+        const b = document.createElement('button');
+        b.className = `flex flex-col items-center justify-center gap-1 p-3 rounded-xl border text-xs text-center ${state.currentPage === item.id ? 'border-navy bg-navy-50 text-navy font-semibold' : 'border-slate-200 text-slate-700'}`;
+        b.innerHTML = `<span class="text-2xl leading-none">${item.icon}</span><span>${item.label}</span>`;
+        b.onclick = () => { closeMobileMenu(); navigate(item.id); };
+        grid.appendChild(b);
+      });
+      wrap.appendChild(panel);
+      document.body.appendChild(wrap);
+    }
+    function closeMobileMenu() { document.getElementById('mobile-menu')?.remove(); }
 
     // ============================================================
     // 9. ROUTER & PAGE RENDERERS (stub — diisi di Fase 3+)
