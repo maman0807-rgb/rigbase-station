@@ -2337,6 +2337,10 @@
     window.triggerDailyAlerts = triggerDailyAlerts;
 
     async function logout() {
+      try {
+        const n = (await antrianSemua()).filter(j => j.user_id === state.user?.id).length;
+        if (n && !confirm(`Masih ada ${n} data offline yang belum terkirim.\nData tetap tersimpan di HP dan akan terkirim saat akun ini login lagi dengan sinyal.\n\nTetap keluar?`)) return;
+      } catch (_) {}
       await state.supabase.auth.signOut();
       navigator.serviceWorker?.controller?.postMessage({ type: 'hapus-data' });
       state.user = null;
@@ -2374,7 +2378,120 @@
       navigate(state.currentPage || 'dashboard');
       // Auto-detect new deploy & prompt refresh
       startVersionChecker();
+      antrianBadge(); antrianKirim();
     }
+
+    // ============================================================
+    // ANTRIAN OFFLINE (PWA Tahap 3) — input saat tidak ada sinyal disimpan
+    // di HP (IndexedDB), dikirim otomatis begitu online. Tiap job membawa
+    // id UUID sendiri → kirim ulang tidak membuat data dobel.
+    // Dipakai: Catat Downtime baru (+foto), Update status pekerjaan, Tandai selesai.
+    // ============================================================
+    function antrianDb() {
+      return new Promise((res, rej) => {
+        const r = indexedDB.open('eram-antrian', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('jobs', { keyPath: 'id' });
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+    }
+    async function antrianOp(mode, fn) {
+      const db = await antrianDb();
+      return new Promise((res, rej) => {
+        const tx = db.transaction('jobs', mode);
+        const out = fn(tx.objectStore('jobs'));
+        tx.oncomplete = () => res(out?.result);
+        tx.onerror = () => rej(tx.error);
+      });
+    }
+    const antrianSemua = () => antrianOp('readonly', s => s.getAll()).then(r => (r || []).sort((a, b) => a.dibuat.localeCompare(b.dibuat)));
+    const antrianSimpan = job => antrianOp('readwrite', s => s.put(job));
+    const antrianHapus = id => antrianOp('readwrite', s => s.delete(id));
+
+    function isGagalJaringan(e) {
+      return !navigator.onLine || /failed to fetch|networkerror|load failed|network request failed|fetch/i.test(e?.message || String(e || ''));
+    }
+
+    async function antrianTambah(tipe, data) {
+      const job = { id: crypto.randomUUID(), tipe, data, dibuat: new Date().toISOString(),
+        user_id: state.user?.id, oleh: state.profile?.full_name || state.profile?.email || '—' };
+      await antrianSimpan(job);
+      antrianBadge();
+      return job;
+    }
+
+    async function antrianBadge() {
+      let n = 0;
+      try { n = (await antrianSemua()).filter(j => j.user_id === state.user?.id).length; } catch (_) {}
+      let el = document.getElementById('antrian-badge');
+      if (!n) { el?.remove(); return; }
+      if (!el) {
+        el = document.createElement('button');
+        el.id = 'antrian-badge';
+        el.style.cssText = 'position:fixed;right:12px;bottom:76px;z-index:45;background:#1E3A8A;color:#fff;font:600 12px system-ui;padding:8px 12px;border-radius:999px;box-shadow:0 2px 8px rgba(0,0,0,.25)';
+        el.onclick = () => navigator.onLine ? antrianKirim(true) : toast('Masih offline. Data akan terkirim otomatis saat ada sinyal.', 'info');
+        document.body.appendChild(el);
+      }
+      el.textContent = `⏳ ${n} data belum terkirim`;
+    }
+
+    const ANTRIAN_KIRIM = {
+      // Downtime baru + status awal + foto
+      async dt_baru(d) {
+        const sb = state.supabase;
+        let { error } = await sb.from('downtime_events').upsert(d.payload, { onConflict: 'id', ignoreDuplicates: true });
+        if (error) throw error;
+        if (d.progress) {
+          ({ error } = await sb.from('downtime_progress').upsert(d.progress, { onConflict: 'id', ignoreDuplicates: true }));
+          if (error) throw error;
+        }
+        for (const f of (d.fotos || [])) {
+          const up = await sb.storage.from('downtime-photos').upload(f.path, f.blob, { upsert: false, contentType: f.blob.type || undefined });
+          if (up.error && !/exist|duplicate|409/i.test(up.error.message + (up.error.statusCode || ''))) throw up.error; // sudah terupload di percobaan sebelumnya = OK
+          ({ error } = await sb.from('downtime_photos').upsert(f.row, { onConflict: 'id', ignoreDuplicates: true }));
+          if (error) throw error;
+        }
+        dtKirimAlertBaru(d.payload, d.payload.created_by_name, true);
+      },
+      // Update status pekerjaan / tandai selesai
+      async dt_status(d) {
+        const sb = state.supabase;
+        let { error } = await sb.from('downtime_events').update(d.update).eq('id', d.event_id);
+        if (error) throw error;
+        ({ error } = await sb.from('downtime_progress').upsert(d.progress, { onConflict: 'id', ignoreDuplicates: true }));
+        if (error) throw error;
+      },
+    };
+
+    async function antrianKirim(manual) {
+      if (!navigator.onLine || window.__antrianJalan || !state.user) return;
+      window.__antrianJalan = true;
+      let ok = 0, gagal = 0;
+      try {
+        const jobs = (await antrianSemua()).filter(j => j.user_id === state.user.id);
+        for (const job of jobs) {
+          try {
+            await ANTRIAN_KIRIM[job.tipe](job.data);
+            await antrianHapus(job.id);
+            ok++;
+          } catch (e) {
+            if (isGagalJaringan(e)) break;   // sinyal putus lagi: coba nanti
+            job.coba = (job.coba || 0) + 1; job.error = e.message || String(e);
+            await antrianSimpan(job); gagal++;
+            console.error('Antrian gagal:', job, e);
+          }
+        }
+      } catch (e) { console.warn('antrianKirim:', e); }
+      finally { window.__antrianJalan = false; }
+      if (ok) toast(`📤 ${ok} data offline berhasil terkirim.`, 'success');
+      if (gagal) toast(`${gagal} data offline ditolak server, akan dicoba lagi. Kalau terus gagal, hubungi admin.`, 'error');
+      else if (manual && !ok) toast('Tidak ada yang perlu dikirim.', 'info');
+      antrianBadge();
+      if (ok && state.currentPage === 'reliability') document.getElementById('ram-content') && renderAvailabilityPage?.(document.getElementById('ram-content'));
+    }
+    window.antrianKirim = antrianKirim;
+    window.addEventListener('online', () => setTimeout(() => antrianKirim(), 1500));
+    setInterval(() => antrianKirim(), 60000);
 
     // ============================================================
     // VERSION CHECKER — deteksi update otomatis (sama dgn Logbook UX)
@@ -21687,6 +21804,20 @@
         ...airFail.payload,
       };
       let savedId = id;
+      // OFFLINE: downtime BARU disimpan ke antrian HP (edit data lama tetap butuh sinyal)
+      if (!id && !navigator.onLine) {
+        try {
+          await dtSimpanOffline(payload);
+          toast('📴 Offline — downtime disimpan di HP, terkirim otomatis saat ada sinyal.', 'success');
+          closeModal();
+        } catch (e) { toast('Gagal simpan offline: ' + e.message, 'error'); }
+        finally {
+          window.__dtSaving = false;
+          if (dtBtn) { dtBtn.disabled = false; dtBtn.classList.remove('opacity-50', 'cursor-not-allowed'); dtBtn.textContent = '💾 Simpan'; }
+        }
+        return;
+      }
+      if (!id) { payload.id = crypto.randomUUID(); payload.created_by = state.user.id; }
       try {
         let isNewRecord = false;
         if (id) { const { error } = await state.supabase.from('downtime_events').update(payload).eq('id', id); if (error) throw error; }
@@ -21706,8 +21837,51 @@
         await uploadDowntimePhotos(savedId);
         toast('Downtime tersimpan.', 'success'); closeModal();
         airAfterDowntimeSave();
-        // 📲 FASE 1 — Real-time Telegram alert untuk event BARU (tidak edit)
-        if (isNewRecord) {
+        if (isNewRecord) dtKirimAlertBaru(payload, reporterName, false);
+      } catch (e) {
+        // Sinyal putus di tengah simpan: downtime baru masuk antrian (id sama → tidak dobel)
+        if (!id && isGagalJaringan(e)) {
+          try {
+            await dtSimpanOffline(payload);
+            toast('📴 Sinyal putus — downtime disimpan di HP, terkirim otomatis saat ada sinyal.', 'success');
+            closeModal();
+          } catch (e2) { toast('Gagal simpan: ' + e2.message, 'error'); }
+        } else toast('Gagal simpan: ' + e.message, 'error');
+      }
+      finally {
+        window.__dtSaving = false;
+        if (dtBtn) { dtBtn.disabled = false; dtBtn.classList.remove('opacity-50', 'cursor-not-allowed'); dtBtn.textContent = '💾 Simpan'; }
+      }
+    }
+    window.saveDowntime = saveDowntime;
+
+    // Simpan downtime baru + foto ke antrian offline
+    async function dtSimpanOffline(payload) {
+      const eventId = payload.id || (payload.id = crypto.randomUUID());
+      payload.created_by = state.user.id;
+      const oleh = state.profile?.full_name || state.profile?.email || '—';
+      const progress = payload.category !== GEJALA_CAT
+        ? { id: crypto.randomUUID(), downtime_event_id: eventId, status: 'diagnosis', changed_by: oleh, catatan: null } : null;
+      const fi = document.getElementById('dt-photo-files');
+      const files = fi ? Array.from(fi.files || []).slice(0, 5) : [];
+      const phase = document.getElementById('dt-photo-phase')?.value || 'before';
+      const caption = (document.getElementById('dt-photo-caption')?.value || '').trim().slice(0, 200) || null;
+      const eventDate = document.getElementById('dt-photo-eventdate')?.value || new Date().toISOString().slice(0, 10);
+      const fotos = [];
+      for (const raw of files) {
+        const blob = (raw.type || '').startsWith('image/') ? await compressImage(raw, { maxDim: 1280, quality: 0.78 }) : raw;
+        const path = `${eventId}/${Date.now()}-${fotos.length}-${(raw.name || 'photo').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+        fotos.push({ path, blob, row: { id: crypto.randomUUID(), downtime_event_id: eventId, storage_path: path, phase, caption,
+          event_date: eventDate, uploaded_by: state.user.id, uploaded_by_name: oleh } });
+      }
+      await antrianTambah('dt_baru', { payload, progress, fotos });
+    }
+
+    // Telegram alert untuk downtime BARU (dipakai saat online & saat antrian offline terkirim)
+    function dtKirimAlertBaru(payload, reporterName, dariOffline) {
+      const waktu = dariOffline ? `dicatat offline ${new Date(payload.start_at).toLocaleString('id-ID')}` : 'baru saja';
+      {
+        {
           const cat = payload.category;
           const tag = payload.equipment_tag || '?';
           const unit = payload.unit_name || '?';
@@ -21720,7 +21894,7 @@
               `📋 ${notes}\n` +
               `👷 Dilaporkan: <b>${reporter}</b>\n` +
               `📍 ${lokasiText}\n` +
-              `🕐 baru saja\n\n` +
+              `🕐 ${waktu}\n\n` +
               `→ Buka di eRAMHoist`
             );
           } else if (cat === 'breakdown' || cat === 'troubleshoot') {
@@ -21731,18 +21905,13 @@
               `📋 ${notes}\n` +
               `👷 Dilaporkan: <b>${reporter}</b>\n` +
               `📍 ${lokasiText}\n` +
-              `🕐 baru saja\n\n` +
+              `🕐 ${waktu}\n\n` +
               `→ Buka di eRAMHoist`
             );
           }
         }
-      } catch (e) { toast('Gagal simpan: ' + e.message, 'error'); }
-      finally {
-        window.__dtSaving = false;
-        if (dtBtn) { dtBtn.disabled = false; dtBtn.classList.remove('opacity-50', 'cursor-not-allowed'); dtBtn.textContent = '💾 Simpan'; }
       }
     }
-    window.saveDowntime = saveDowntime;
 
     // === DOWNTIME PHOTOS — upload, load existing, delete, viewer ===
     async function uploadDowntimePhotos(eventId) {
@@ -21881,18 +22050,32 @@
       const _pr = window.prompt('Catatan penyelesaian (opsional — Enter untuk lewati, Batal untuk membatalkan):');
       if (_pr === null) return;
       const catatan = _pr.trim() || null;
-      const { error } = await state.supabase.from('downtime_events').update({ end_at: new Date().toISOString() }).eq('id', id);
-      if (error) { toast('Gagal: ' + error.message, 'error'); return; }
-      await state.supabase.from('downtime_progress').insert({
-        downtime_event_id: id,
-        status: 'selesai',
-        changed_by: state.profile?.full_name || state.profile?.email || '—',
-        catatan,
-      });
-      toast('Ditandai selesai.', 'success');
-      renderAvailabilityPage(document.getElementById('ram-content'));
+      const hasil = await dtStatusSimpan(id, { end_at: new Date().toISOString() }, 'selesai', catatan);
+      if (hasil === 'online') toast('Ditandai selesai.', 'success');
+      if (hasil) renderAvailabilityPage(document.getElementById('ram-content'));
     }
     window.markDowntimeDone = markDowntimeDone;
+
+    // Simpan perubahan status downtime; offline / sinyal putus → masuk antrian HP.
+    // Waktu (end_at) dicatat saat tombol ditekan, bukan saat terkirim.
+    async function dtStatusSimpan(id, update, status, catatan) {
+      const data = { event_id: id, update, progress: { id: crypto.randomUUID(), downtime_event_id: id, status,
+        changed_by: state.profile?.full_name || state.profile?.email || '—', catatan } };
+      const keAntrian = async () => {
+        await antrianTambah('dt_status', data);
+        toast('📴 Offline — perubahan disimpan di HP, terkirim otomatis saat ada sinyal.', 'success');
+        return 'offline';
+      };
+      if (!navigator.onLine) return keAntrian();
+      try {
+        await ANTRIAN_KIRIM.dt_status(data);
+        return 'online';
+      } catch (e) {
+        if (isGagalJaringan(e)) return keAntrian();
+        toast('Gagal: ' + (e.message || e), 'error');
+        return null;
+      }
+    }
 
     async function updateWorkStatus(id, status) {
       const _promptResult = window.prompt('Catatan perubahan status (opsional — Enter untuk lewati, Batal untuk membatalkan):');
@@ -21902,15 +22085,8 @@
         return;
       }
       const catatan = _promptResult.trim() || null;
-      const { error } = await state.supabase.from('downtime_events').update({ work_status: status }).eq('id', id);
-      if (error) { toast('Gagal update status: ' + error.message, 'error'); return; }
-      await state.supabase.from('downtime_progress').insert({
-        downtime_event_id: id,
-        status,
-        changed_by: state.profile?.full_name || state.profile?.email || '—',
-        catatan,
-      });
-      toast('Status pekerjaan diperbarui.', 'success');
+      const hasil = await dtStatusSimpan(id, { work_status: status }, status, catatan);
+      if (hasil === 'online') toast('Status pekerjaan diperbarui.', 'success');
       renderAvailabilityPage(document.getElementById('ram-content'));
     }
     window.updateWorkStatus = updateWorkStatus;
