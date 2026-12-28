@@ -1841,6 +1841,42 @@
       return data.signedUrl;
     }
 
+    // ============================================================
+    // MDR CLOSING (Manufacturer's Data Report) — 1 file per siklus inspeksi.
+    // Bucket & path sama seperti PDF Harian, cuma nama file tetap "MDR.pdf"
+    // (upload ulang = ganti/replace), penanda kapan/siapa di kolom inspections.mdr_*.
+    // ============================================================
+    function mdrPath(inspectionId) { return `inspections/${inspectionId}/MDR.pdf`; }
+
+    async function uploadInspectionMdr(inspectionId, file, originalName) {
+      const { error: eUp } = await state.supabase.storage.from(PDF_BUCKET).upload(mdrPath(inspectionId), file, {
+        upsert: true,
+        contentType: 'application/pdf',
+      });
+      if (eUp) throw eUp;
+      const { data, error: eDb } = await state.supabase.from('inspections').update({
+        mdr_filename: originalName, mdr_uploaded_at: new Date().toISOString(), mdr_uploaded_by: state.user.id,
+      }).eq('id', inspectionId).select().single();
+      if (eDb) throw eDb;
+      return data;
+    }
+
+    async function deleteInspectionMdr(inspectionId) {
+      const { error: eRm } = await state.supabase.storage.from(PDF_BUCKET).remove([mdrPath(inspectionId)]);
+      if (eRm) throw eRm;
+      const { data, error: eDb } = await state.supabase.from('inspections').update({
+        mdr_filename: null, mdr_uploaded_at: null, mdr_uploaded_by: null,
+      }).eq('id', inspectionId).select().single();
+      if (eDb) throw eDb;
+      return data;
+    }
+
+    async function getInspectionMdrUrl(inspectionId, expiresIn = 3600) {
+      const { data, error } = await state.supabase.storage.from(PDF_BUCKET).createSignedUrl(mdrPath(inspectionId), expiresIn);
+      if (error) throw error;
+      return data.signedUrl;
+    }
+
     // Parse filename pola "H{day}_{YYYY-MM-DD}.pdf" → { day, date }. Null kalau gak match.
     function parsePdfFilename(name) {
       const m = name.match(/^H(\d{1,3})_(\d{4}-\d{2}-\d{2})\.pdf$/i);
@@ -6000,6 +6036,7 @@
               ${[
                 ['temuan', `📋 Temuan (${counts.total})`],
                 ['pdf', '📄 PDF Harian'],
+                ['mdr', `📑 MDR Closing${insp.mdr_uploaded_at ? ' ✓' : ''}`],
                 ['catatan', '📝 Catatan'],
               ].map(([id, lbl]) => `
                 <button onclick="setInspectionView('detail', '${insp.id}', '${id}')"
@@ -6025,6 +6062,7 @@
       switch (state.inspectionDetailTab) {
         case 'temuan':  c.innerHTML = renderTemuanList(findings); break;
         case 'pdf':     renderPdfHarianTab(insp); break;
+        case 'mdr':     renderMdrTab(insp); break;
         case 'catatan': c.innerHTML = `<div class="text-sm text-slate-700 whitespace-pre-wrap">${escapeHtml(insp.catatan || '(tidak ada catatan)')}</div>`; break;
       }
     }
@@ -6269,6 +6307,149 @@
       }
     }
     window.submitInspectionPdfUpload = submitInspectionPdfUpload;
+
+    // ============================================================
+    // TAB: MDR CLOSING
+    // ============================================================
+    function renderMdrTab(insp) {
+      const c = document.getElementById('insp-tab-content');
+      if (!c) return;
+      const isAdmin = state.profile.role === 'admin';
+
+      if (!insp.mdr_uploaded_at) {
+        c.innerHTML = `
+          <div class="bg-slate-50 border border-slate-200 rounded-lg p-3 mb-3 text-xs text-slate-600">
+            File MDR (Manufacturer's Data Report) dari closing seluruh temuan siklus ini. 1 file per siklus —
+            upload ulang akan menggantikan file yang lama.
+          </div>
+          <div class="text-center py-8 text-slate-400 text-sm bg-slate-50 rounded-lg border border-dashed border-slate-300">
+            Belum ada file MDR.
+            <button onclick="openUploadMdrModal('${insp.id}')" class="block mx-auto mt-2 bg-safety hover:bg-safety-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">
+              Upload MDR
+            </button>
+          </div>
+        `;
+        return;
+      }
+
+      const uploadedAt = new Date(insp.mdr_uploaded_at).toLocaleString('id-ID');
+      c.innerHTML = `
+        <div class="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-center gap-3">
+          <div class="w-12 h-12 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center flex-shrink-0">
+            <svg class="w-6 h-6 text-emerald-600" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4zm2 6a1 1 0 011-1h6a1 1 0 110 2H7a1 1 0 01-1-1zm1 3a1 1 0 100 2h6a1 1 0 100-2H7z" clip-rule="evenodd"/></svg>
+          </div>
+          <div class="flex-1 min-w-[12rem]">
+            <div class="text-sm font-semibold text-slate-900">${escapeHtml(insp.mdr_filename || 'MDR.pdf')}</div>
+            <div class="text-xs text-slate-500 mt-0.5">diupload ${uploadedAt}</div>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button onclick="openInspectionMdr('${insp.id}')" class="px-3 py-1.5 text-sm font-semibold bg-navy hover:bg-navy-700 text-white rounded">Lihat</button>
+            <button onclick="downloadInspectionMdr('${insp.id}')" class="px-3 py-1.5 text-sm font-semibold border border-slate-300 hover:bg-slate-50 text-slate-700 rounded">Download</button>
+            <button onclick="openUploadMdrModal('${insp.id}')" class="px-3 py-1.5 text-sm font-semibold border border-slate-300 hover:bg-slate-50 text-slate-700 rounded">Ganti</button>
+            ${isAdmin ? `<button onclick="deleteInspectionMdrConfirm('${insp.id}')" class="px-3 py-1.5 text-sm font-semibold border border-red-300 text-red-600 hover:bg-red-50 rounded" title="Hapus (admin)">Hapus</button>` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    async function openInspectionMdr(inspectionId) {
+      try {
+        const url = await getInspectionMdrUrl(inspectionId);
+        window.open(url, '_blank', 'noopener');
+      } catch (err) {
+        toast('Gagal buka MDR: ' + err.message, 'error');
+      }
+    }
+    window.openInspectionMdr = openInspectionMdr;
+
+    async function downloadInspectionMdr(inspectionId) {
+      try {
+        const insp = window.__currentInspection;
+        const url = await getInspectionMdrUrl(inspectionId);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = (insp && insp.mdr_filename) || 'MDR.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } catch (err) {
+        toast('Gagal download MDR: ' + err.message, 'error');
+      }
+    }
+    window.downloadInspectionMdr = downloadInspectionMdr;
+
+    async function deleteInspectionMdrConfirm(inspectionId) {
+      const ok = await confirmDialog({
+        title: 'Hapus MDR?',
+        message: 'Yakin hapus file MDR siklus ini? File akan hilang permanen dari storage.',
+        confirmText: 'Hapus',
+        cancelText: 'Batal',
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await deleteInspectionMdr(inspectionId);
+        toast('MDR dihapus.', 'success');
+        setInspectionView('detail', inspectionId, 'mdr');
+      } catch (err) {
+        toast('Gagal hapus: ' + err.message, 'error');
+      }
+    }
+    window.deleteInspectionMdrConfirm = deleteInspectionMdrConfirm;
+
+    function openUploadMdrModal(inspectionId) {
+      const body = document.createElement('div');
+      body.innerHTML = `
+        <div class="space-y-4">
+          <div>
+            <label class="block text-sm font-semibold text-slate-700 mb-1">File MDR <span class="text-red-500">*</span></label>
+            <input type="file" id="mdr-upload-file" accept="application/pdf,.pdf" class="block w-full text-sm border border-slate-300 rounded-lg p-2 bg-white" />
+            <div class="text-xs text-slate-500 mt-1">Hanya file PDF. Maksimal ${formatBytes(PDF_MAX_BYTES)}. Upload ulang akan menggantikan file MDR yang lama.</div>
+          </div>
+          <div id="mdr-upload-msg" class="hidden"></div>
+        </div>
+      `;
+      openModal({
+        title: '📑 Upload MDR Closing',
+        body,
+        maxWidth: 'max-w-lg',
+        footer: `
+          <button onclick="closeModal()" class="px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-100 text-sm font-medium">Batal</button>
+          <button id="mdr-upload-submit" onclick="submitInspectionMdrUpload('${inspectionId}')" class="px-4 py-2 rounded-lg bg-safety hover:bg-safety-700 text-white text-sm font-semibold">Upload</button>
+        `,
+      });
+    }
+    window.openUploadMdrModal = openUploadMdrModal;
+
+    async function submitInspectionMdrUpload(inspectionId) {
+      const fileInput = document.getElementById('mdr-upload-file');
+      const submitBtn = document.getElementById('mdr-upload-submit');
+      const msg       = document.getElementById('mdr-upload-msg');
+      const showMsg = text => {
+        msg.className = 'border rounded p-2 text-sm bg-red-50 border-red-200 text-red-700';
+        msg.textContent = text;
+        msg.classList.remove('hidden');
+      };
+      const file = fileInput.files?.[0];
+      if (!file) return showMsg('Pilih file PDF dulu.');
+      if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf'))
+                                        return showMsg('File harus PDF.');
+      if (file.size > PDF_MAX_BYTES)    return showMsg(`File terlalu besar (${formatBytes(file.size)}). Maksimal ${formatBytes(PDF_MAX_BYTES)}.`);
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Uploading…';
+      try {
+        await uploadInspectionMdr(inspectionId, file, file.name);
+        toast('MDR berhasil diupload.', 'success');
+        closeModal();
+        setInspectionView('detail', inspectionId, 'mdr');
+      } catch (err) {
+        showMsg('Gagal upload: ' + (err.message || err));
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Upload';
+      }
+    }
+    window.submitInspectionMdrUpload = submitInspectionMdrUpload;
 
     function renderTemuanList(findings) {
       const insp = window.__currentInspection;
