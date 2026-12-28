@@ -18653,7 +18653,9 @@
                     <td class="px-3 py-2">${escapeHtml(r.jenis_equipment || '-')}<div class="text-[11px] text-slate-500">${escapeHtml(r.lokasi || '')}${r.bucket ? ' · ' + escapeHtml(r.bucket) : ''}</div></td>
                     <td class="px-3 py-2 max-w-xs">${r.uraian_efektif ? escapeHtml(r.uraian_efektif) : '<span class="text-slate-400 italic">belum diisi</span>'}</td>
                     <td class="px-3 py-2">${eq ? `<button onclick="setEquipmentView('detail','${eq.id}'); navigate('equipment')" class="text-navy font-semibold hover:underline">${escapeHtml(eq.tag_number)}</button>` : '<span class="text-slate-400 italic">-</span>'}</td>
-                    <td class="px-3 py-2"><span class="px-2 py-0.5 rounded-full text-xs font-semibold ${st.cls}">${st.label}</span>${r.status === 'dipindah' ? `<div class="text-[10px] text-purple-700">→ ${escapeHtml(r.dipindah_ke || '-')}</div>` : ['selesai', 'batal'].includes(r.status) ? '<div class="text-[10px] text-slate-400">manual</div>' : ''}</td>
+                    <td class="px-3 py-2"><span class="px-2 py-0.5 rounded-full text-xs font-semibold ${st.cls}">${st.label}</span>
+                      ${r.status_akhir === 'selesai' && r.tgl_selesai_efektif ? `<div class="text-[10px] text-emerald-700">✅ ${fmtDate(r.tgl_selesai_efektif)}</div>` : ''}
+                      ${r.status === 'dipindah' ? `<div class="text-[10px] text-purple-700">→ ${escapeHtml(r.dipindah_ke || '-')}</div>` : ['selesai', 'batal'].includes(r.status) ? '<div class="text-[10px] text-slate-400">manual</div>' : ''}</td>
                     <td class="px-3 py-2 text-xs whitespace-nowrap">${lap}</td>
                     <td class="px-3 py-2 text-right"><button onclick="pwoEdit('${r.id}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium">${bisaEdit ? '✏️ Detail' : '👁️ Detail'}</button></td>
                   </tr>`;
@@ -18702,7 +18704,11 @@
               <td class="px-2 py-1">${escapeHtml(x.uraian || '')}</td>
               <td class="px-2 py-1 font-semibold ${c}">${escapeHtml(x.status || '-')}</td></tr>`;
           }).join('')}</table>
-        </div>` : `<div class="text-xs text-slate-500 bg-slate-50 rounded-lg p-2">📝 Belum ada di Laporan Harian (final) dengan No WO ini.</div>`;
+        </div>` : `<div class="text-xs text-slate-500 bg-slate-50 rounded-lg p-2">
+            📝 Belum ada di Laporan Harian (final) dengan No WO ini.
+            ${bisaEdit ? `<button type="button" onclick="pwoCariMirip('${r.id}')" class="block mt-1 text-navy hover:underline">🔍 Cari laporan yang mungkin cocok (No WO-nya mungkin belum keisi)</button>` : ''}
+          </div>
+          <div id="pwo-mirip-hasil"></div>`;
       const manualStatus = ['selesai', 'batal', 'dipindah'].includes(r.status) ? r.status : 'otomatis';
       const fungsiLain = [...new Set(pwoState.rows.map(x => x.dipindah_ke).filter(Boolean))].sort();
       openModal({
@@ -18713,7 +18719,7 @@
             <div class="bg-slate-50 rounded-lg p-3 text-xs text-slate-600">
               <div class="font-semibold text-slate-800">${escapeHtml(r.judul_task)}</div>
               Masuk ${r.tgl_email ? fmtDate(r.tgl_email) : '-'}${r.penugas ? ' · dari ' + escapeHtml(r.penugas) : ''}
-              · Status: <b>${escapeHtml(PWO_STATUS[r.status_akhir]?.label || r.status_akhir)}</b>
+              · Status: <b>${escapeHtml(PWO_STATUS[r.status_akhir]?.label || r.status_akhir)}</b>${r.status_akhir === 'selesai' && r.tgl_selesai_efektif ? ` · Selesai: <b>${fmtDate(r.tgl_selesai_efektif)}</b>` : ''}
             </div>
             ${lapHtml}
             <label class="block"><span class="font-medium">Uraian pekerjaan</span>
@@ -18726,7 +18732,7 @@
               <datalist id="pwo-eq-list">${eqList.map(e => `<option value="${escapeHtml(opt(e))}"></option>`).join('')}</datalist>
               <div id="pwo-saran" class="text-xs mt-1"></div></label>
             <label class="block"><span class="font-medium">Status</span>
-              <select ${dis} id="pwo-status" onchange="document.getElementById('pwo-pindah-box').classList.toggle('hidden', this.value !== 'dipindah')" class="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2">
+              <select ${dis} id="pwo-status" onchange="document.getElementById('pwo-pindah-box').classList.toggle('hidden', this.value !== 'dipindah'); document.getElementById('pwo-selesai-box').classList.toggle('hidden', this.value !== 'selesai')" class="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2">
                 <option value="otomatis" ${manualStatus === 'otomatis' ? 'selected' : ''}>Otomatis dari Laporan Harian</option>
                 <option value="selesai" ${manualStatus === 'selesai' ? 'selected' : ''}>Selesai (tandai manual)</option>
                 <option value="dipindah" ${manualStatus === 'dipindah' ? 'selected' : ''}>Dipindah ke fungsi RAM lain (salah buat WO)</option>
@@ -18737,7 +18743,11 @@
                 <datalist id="pwo-fungsi-list">${fungsiLain.map(f => `<option value="${escapeHtml(f)}"></option>`).join('')}</datalist>
                 <div class="text-[11px] text-slate-500 mt-1">Tidak dihitung sebagai WO terbuka HHE. Tulis alasannya di Catatan.</div>
               </div>
-              <div class="text-[11px] text-slate-500 mt-1">Otomatis: Selesai kalau semua unit status terakhirnya "Selesai" di laporan final.</div></label>
+              <div id="pwo-selesai-box" class="${manualStatus === 'selesai' ? '' : 'hidden'} mt-2">
+                <span class="text-xs text-slate-600">Tanggal selesai (boleh tanggal pekerjaan asli, walau lebih tua dari tanggal WO masuk)</span>
+                <input ${dis} type="date" id="pwo-tgl-selesai" value="${escapeHtml(r.tgl_selesai || r.tgl_lapor_terakhir || new Date().toISOString().slice(0, 10))}" class="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2">
+              </div>
+              <div class="text-[11px] text-slate-500 mt-1">Otomatis: Selesai kalau semua unit status terakhirnya "Selesai" di laporan final (tanggal selesai = laporan terakhir).</div></label>
             <label class="block"><span class="font-medium">Catatan</span>
               <input ${dis} id="pwo-catatan" value="${escapeHtml(r.catatan || '')}" class="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2"></label>
           </div>`,
@@ -18777,8 +18787,10 @@
       const catatan = document.getElementById('pwo-catatan').value.trim() || null;
       const dipindah_ke = status === 'dipindah' ? (document.getElementById('pwo-pindah').value.trim() || null) : null;
       if (status === 'dipindah' && !dipindah_ke) { toast('Isi fungsi RAM tujuannya dulu.', 'warn'); return; }
+      const tgl_selesai = status === 'selesai' ? (document.getElementById('pwo-tgl-selesai').value || null) : null;
+      if (status === 'selesai' && !tgl_selesai) { toast('Isi tanggal selesainya dulu.', 'warn'); return; }
       const { error } = await state.supabase.from('planner_wo')
-        .update({ uraian, equipment_id, status, catatan, dipindah_ke, updated_by: state.user.id })
+        .update({ uraian, equipment_id, status, catatan, dipindah_ke, tgl_selesai, updated_by: state.user.id })
         .eq('id', id);
       if (error) { toast('Gagal simpan: ' + error.message, 'error'); return; }
       logActivity('planner_wo_updated', 'planner_wo', id, 'WO ' + r.nomor_wo, { status, equipment_id, dipindah_ke });
@@ -18788,6 +18800,69 @@
       renderPlannerWo();
     }
     window.pwoSimpan = pwoSimpan;
+
+    // ---- Cari laporan lama yang No WO-nya belum keisi (pekerjaan sudah dikerjakan
+    //      duluan, WO baru terbit belakangan di Planner) → tawarkan untuk ditautkan ----
+    async function pwoCariMirip(id) {
+      const r = pwoState.rows.find(x => x.id === id);
+      const box = document.getElementById('pwo-mirip-hasil');
+      if (!r || !box) return;
+      box.innerHTML = '<div class="text-xs text-slate-400 py-2">Mencari laporan yang cocok…</div>';
+      const uraianEl = document.getElementById('pwo-uraian');
+      const tebak = pwoTebakUnit(`${uraianEl ? uraianEl.value : ''} ${r.jenis_equipment || ''} ${r.lokasi || ''} ${r.judul_task || ''}`);
+      const eqId = r.equipment_id || tebak?.id || null;
+      const tglWo = r.tgl_email ? new Date(r.tgl_email) : null;
+      let q = state.supabase.from('laporan_harian_entries')
+        .select('id, equipment_id, judul_lapor, unit_lapor, job_desc, status_v2, no_wo, laporan_harian!inner(tanggal, status)')
+        .eq('laporan_harian.status', 'final')
+        .or('no_wo.is.null,no_wo.eq.')
+        .order('id', { ascending: false })
+        .limit(200);
+      if (tglWo) {
+        q = q.gte('laporan_harian.tanggal', new Date(tglWo.getTime() - 60 * 86400000).toISOString().slice(0, 10))
+             .lte('laporan_harian.tanggal', new Date(tglWo.getTime() + 5 * 86400000).toISOString().slice(0, 10));
+      }
+      const { data, error } = await q;
+      if (error) { box.innerHTML = `<div class="text-xs text-red-600 py-2">Gagal cari: ${escapeHtml(error.message)}</div>`; return; }
+      const kataKunci = [r.jenis_equipment, r.lokasi, r.judul_task].filter(Boolean).join(' ').toUpperCase().match(/[A-Z0-9]{3,}/g) || [];
+      const skor = row => {
+        let s = 0;
+        const teks = `${row.judul_lapor || ''} ${row.unit_lapor || ''} ${row.job_desc || ''}`.toUpperCase();
+        if (eqId && row.equipment_id === eqId) s += 100;
+        kataKunci.forEach(k => { if (teks.includes(k)) s += 15; });
+        if (tglWo) s -= Math.min(30, Math.abs((new Date(row.laporan_harian.tanggal) - tglWo) / 86400000));
+        return s;
+      };
+      const hasil = (data || []).map(row => ({ row, s: skor(row) })).filter(x => x.s > -25).sort((a, b) => b.s - a.s).slice(0, 8);
+      if (!hasil.length) {
+        box.innerHTML = '<div class="text-xs text-slate-500 py-2">Tidak ketemu laporan yang mirip (dalam ±2 bulan dari tanggal WO masuk). Cek manual di menu Laporan Harian, atau isi No WO langsung di laporannya.</div>';
+        return;
+      }
+      box.innerHTML = `<div class="border border-slate-200 rounded-lg overflow-hidden mt-1">
+        <div class="px-3 py-1.5 bg-amber-50 text-xs font-semibold text-amber-800">Mungkin ini laporan yang belum ada No WO-nya:</div>
+        <table class="w-full text-xs">${hasil.map(({ row }) => {
+          const eq = pwoState.eqById[row.equipment_id];
+          return `<tr class="border-t border-slate-100">
+            <td class="px-3 py-1 whitespace-nowrap">${fmtDate(row.laporan_harian.tanggal)}</td>
+            <td class="px-2 py-1 font-mono">${escapeHtml(eq?.tag_number || row.unit_lapor || '-')}</td>
+            <td class="px-2 py-1 max-w-[180px] truncate" title="${escapeHtml(row.job_desc || row.judul_lapor || '')}">${escapeHtml(row.job_desc || row.judul_lapor || '-')}</td>
+            <td class="px-2 py-1">${escapeHtml(row.status_v2 || '-')}</td>
+            <td class="px-2 py-1 text-right"><button type="button" onclick="pwoLinkLaporan('${row.id}','${r.nomor_wo}')" class="px-2 py-0.5 rounded bg-navy text-white text-[11px] font-medium hover:bg-navy-700">🔗 Pakai ini</button></td>
+          </tr>`;
+        }).join('')}</table>
+      </div>`;
+    }
+    window.pwoCariMirip = pwoCariMirip;
+
+    async function pwoLinkLaporan(entryId, nomorWo) {
+      const { error } = await state.supabase.rpc('planner_wo_link_laporan', { p_entry_id: entryId, p_nomor_wo: nomorWo });
+      if (error) { toast('Gagal menautkan: ' + error.message, 'error'); return; }
+      toast(`No WO ${nomorWo} ditautkan ke laporan itu.`, 'success');
+      pwoNomorCache = null;
+      closeModal();
+      renderPlannerWo();
+    }
+    window.pwoLinkLaporan = pwoLinkLaporan;
 
     // ---- Badge No WO di form Laporan Harian: cocok/tidak dengan WO Planner ----
     const PWO_MULAI = '2026-12-10';   // robot WO Planner mulai jalan; laporan sebelum ini tidak diberi ⚠️
