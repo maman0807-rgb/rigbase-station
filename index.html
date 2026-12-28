@@ -7291,10 +7291,11 @@
               </div>
               <div class="md:col-span-2">
                 <label class="block text-xs font-semibold text-slate-700 mb-1">Equipment</label>
+                <input type="search" id="finding-eq-search" autocomplete="off" placeholder="🔍 Ketik untuk cari: tag / nama / kategori (mis. drum, crown, BOP)" class="w-full px-3 py-2 mb-1.5 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-navy outline-none" />
                 <select name="equipment_id" id="finding-eq-select" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
                   ${eqOpts}
                 </select>
-                <p class="text-xs text-slate-500 mt-1">${equipmentList.length} equipment di rig ${escapeHtml(getParentUnitName(insp.parent_unit_id))}.</p>
+                <p id="finding-eq-count" class="text-xs text-slate-500 mt-1">${equipmentList.length} equipment di rig ${escapeHtml(getParentUnitName(insp.parent_unit_id))}.</p>
               </div>
             </div>
 
@@ -7417,6 +7418,35 @@
           const e = equipmentList.find(x => x.id === data.equipment_id);
           if (e) refreshBagianField(e.kategori_id, data.bagian);
         }
+
+        // Cari equipment dengan mengetik (2026-12-28) — rig besar (mis. MR) punya puluhan
+        // equipment, susah dipilih dari dropdown panjang. Daftar disaring ulang (bukan
+        // option.hidden — iOS Safari mengabaikannya); 1 hasil = langsung terpilih.
+        const eqSearch = document.getElementById('finding-eq-search');
+        const eqCount = document.getElementById('finding-eq-count');
+        const allOpts = Array.from(eqSel.options).map(o => ({ html: o.outerHTML, value: o.value,
+          text: (o.textContent + ' ' + (o.getAttribute('data-tag') || '')).toLowerCase() }));
+        const rigName = getParentUnitName(insp.parent_unit_id);
+        eqSearch.addEventListener('input', () => {
+          const words = eqSearch.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+          const cur = eqSel.value;
+          const hits = allOpts.filter(o => o.value && words.every(w => o.text.includes(w)));
+          if (!words.length) {
+            eqSel.innerHTML = allOpts.map(o => o.html).join('');
+            eqSel.value = cur;
+            eqCount.textContent = `${equipmentList.length} equipment di rig ${rigName}.`;
+            return;
+          }
+          const keep = hits.some(h => h.value === cur) ? cur : '';
+          eqSel.innerHTML = (hits.length === 1 ? '' : `<option value="">— ${hits.length ? 'pilih dari ' + hits.length + ' hasil' : 'tidak ada yang cocok'} —</option>`)
+            + hits.map(o => o.html).join('');
+          eqSel.value = hits.length === 1 ? hits[0].value : keep;
+          eqCount.textContent = hits.length
+            ? `${hits.length} dari ${equipmentList.length} equipment cocok dengan "${eqSearch.value.trim()}".`
+            : `Tidak ada equipment cocok di rig ${rigName} — coba kata lain, atau kosongkan Equipment & isi Nama Equipment manual.`;
+          if (eqSel.value !== cur) eqSel.dispatchEvent(new Event('change'));
+        });
+        eqSearch.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); eqSel.focus(); } });
 
         eqSel.addEventListener('change', (ev) => {
           const opt = ev.target.options[ev.target.selectedIndex];
