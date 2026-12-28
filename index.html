@@ -6771,16 +6771,26 @@
 
     // ---- Import Temuan dari PDF inspeksi (format PT PJ-Tek Mandiri) ----
     function parseInspeksiFindings(text) {
-      const startM = text.search(/DAILY INSPECTION[\s\S]*?REPORT/i);
+      // Anchor di baris header tabel, bukan judul "DAILY INSPECTION ... REPORT" — judulnya
+      // kadang typo/beda redaksi antar laporan (mis. "DAILY INSPECTION PREOGRESS CATEGORY III",
+      // tanpa kata "REPORT" sama sekali), sedangkan baris header tabel selalu ada & stabil.
+      const headerM = text.search(/No\.?\s*Equipment\s*Deficiencies\s*Categories/i);
+      const startM = headerM >= 0 ? headerM : text.search(/DAILY INSPECTION/i);
       const endM = text.search(/Result Finding/i);
       let region = text.slice(startM >= 0 ? startM : 0, endM >= 0 ? endM : text.length).replace(/--\s*\d+\s*of\s*\d+\s*--/gi, ' ');
-      region = region.replace(/No\.\s*Equipment\s*Deficiencies\s*Categories\s*Remarks[\s\S]*?Recommendation/i, ' ');
-      const idx = []; const re = /(?:^|\s)(\d+)\.\s/g; let m;
+      region = region.replace(/No\.?\s*Equipment\s*Deficiencies\s*Categories\s*Remarks[\s\S]*?Recom+endation\w*/i, ' ');
+      // Nomor baris: ada laporan yg pakai "1. Equipment" (pakai titik), ada yg "1 Equipment"
+      // (tanpa titik) — titik dibuat opsional. Supaya nggak kejebak ke nomor section acuan
+      // (mis. "...Sect. 5.3.5.1\nRecommendations") atau angka di tengah kalimat (mis. "Size 1 inch"),
+      // wajib diikuti kata berawalan huruf besar DAN bukan salah satu label kolom/field.
+      const idx = [];
+      const re = /(?:^|\s)(\d+)\.?\s(?=[A-Z])(?!(?:Finding|MPI|Acceptance|Recommendations?|Categories|Remarks|Result|Criteria)\b)/g;
+      let m;
       while ((m = re.exec(region))) idx.push({ n: m[1], pos: m.index + (m[0].startsWith(' ') ? 1 : 0) });
       const out = [];
       for (let i = 0; i < idx.length; i++) {
         const chunk = region.slice(idx[i].pos, i + 1 < idx.length ? idx[i + 1].pos : region.length).trim();
-        const mm = chunk.match(/^\d+\.\s+([\s\S]*?)\s+(N\/A|Critical|Major|Minor)\s+Finding\s*:?/i);
+        const mm = chunk.match(/^\d+\.?\s+([\s\S]*?)\s+(N\/A|Critical|Major|Minor)\s+Finding\s*:?/i);
         if (!mm) continue;
         let equip = mm[1].replace(/\s+/g, ' ').trim(); const cat = mm[2];
         let qty = ''; const qm = equip.match(/(\d+\s*ea)\s*$/i); if (qm) { qty = qm[1]; equip = equip.slice(0, qm.index).trim(); }
@@ -6789,7 +6799,7 @@
           no_urut: Number(idx[i].n), equipment: equip, qty, category: cat,
           finding: g(/Finding\s*:?\s*([\s\S]*?)\s*MPI Result/i),
           mpi: g(/MPI Result\s*:?\s*([\s\S]*?)\s*Acceptance Criteria/i),
-          acceptance: g(/Acceptance Criteria\s*:?\s*([\s\S]*?)\s*Total Progress/i),
+          acceptance: g(/Acceptance Criteria\s*:?\s*([\s\S]*?)\s*(?:Total Progress|Recommendations?\s*:)/i),
           recommendation: g(/Recommendation\s*:?\s*([\s\S]*)/i),
         });
       }
