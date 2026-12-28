@@ -6775,20 +6775,27 @@
       // kadang typo/beda redaksi antar laporan (mis. "DAILY INSPECTION PREOGRESS CATEGORY III",
       // tanpa kata "REPORT" sama sekali), sedangkan baris header tabel selalu ada & stabil.
       const headerM = text.search(/No\.?\s*Equipment\s*Deficiencies\s*Categories/i);
-      const startM = headerM >= 0 ? headerM : text.search(/DAILY INSPECTION/i);
+      const startM = headerM >= 0 ? headerM : text.search(/DAILY\s*INSPECTION/i);
       // Akhir tabel: pakai "Job : H<n>" (footer progres harian) kalau ada — lebih presisi drpd
       // "Result Finding" saja, soalnya kalau dipotong di situ, teks "Job/Progres/Cumulative"
       // ikut kebawa ke Recommendation baris TERAKHIR kalau Recommendation baris itu kosong.
-      const endJob = text.search(/\bJob\s*:\s*H\d/i);
-      const endM = endJob >= 0 ? endJob : text.search(/Result Finding/i);
+      // \s* (bukan spasi tunggal) di semua tempat di bawah — pdf.js kadang nyisipin banyak
+      // spasi antar kata (bahkan DI TENGAH kata, mis. "Elev ator") krn kerning/justify font,
+      // beda dari teks yg kelihatan "rapi" kalau dibaca manual.
+      const endJob = text.search(/\bJob\s*:\s*H\s*\d/i);
+      const endM = endJob >= 0 ? endJob : text.search(/Result\s+Finding/i);
       let region = text.slice(startM >= 0 ? startM : 0, endM >= 0 ? endM : text.length).replace(/--\s*\d+\s*of\s*\d+\s*--/gi, ' ');
       region = region.replace(/No\.?\s*Equipment\s*Deficiencies\s*Categories\s*Remarks[\s\S]*?Recom+endation\w*/i, ' ');
       // Nomor baris: ada laporan yg pakai "1. Equipment" (pakai titik), ada yg "1 Equipment"
       // (tanpa titik) — titik dibuat opsional. Supaya nggak kejebak ke nomor section acuan
       // (mis. "...Sect. 5.3.5.1\nRecommendations") atau angka di tengah kalimat (mis. "Size 1 inch"),
       // wajib diikuti kata berawalan huruf besar DAN bukan salah satu label kolom/field.
+      // \s+ (bukan \s tunggal) setelah angka — spasi antara nomor & nama equipment kadang >1.
+      // Kata kategori (Critical/Major/dst) juga dikecualikan — kejadian nyata: No. Seri
+      // "SN.0206" kepecah pdf.js jadi "SN.0 206", dan "206" diikuti " Critical" (tanpa nama
+      // equipment di antaranya) kena salah tangkap sbg baris baru kalau gak dikecualikan.
       const idx = [];
-      const re = /(?:^|\s)(\d+)\.?\s(?=[A-Z])(?!(?:Finding|MPI|Acceptance|Recommendations?|Categories|Remarks|Result|Criteria)\b)/g;
+      const re = /(?:^|\s)(\d+)\.?\s+(?=[A-Z])(?!(?:Finding|MPI|Acceptance|Recommendations?|Categories|Remarks|Result|Criteria|Critical|Major|Minor|N\/A)\b)/g;
       let m;
       while ((m = re.exec(region))) idx.push({ n: m[1], pos: m.index + (m[0].startsWith(' ') ? 1 : 0) });
       const out = [];
@@ -6805,9 +6812,9 @@
           no_urut: Number(idx[i].n), equipment: equip, qty, category: cat,
           // [\s-]* (bukan cuma \s*) soalnya sebagian laporan nulis "- MPI Result" / "- Acceptance
           // criteria" dengan strip bullet di depan, bukan cuma spasi/baris baru.
-          finding: g(/Finding\s*:?\s*([\s\S]*?)[\s-]*(?:MPI Result|Acceptance [Cc]riteria)/i),
-          mpi: g(/MPI Result\s*:?\s*([\s\S]*?)[\s-]*Acceptance [Cc]riteria/i),
-          acceptance: g(/Acceptance Criteria\s*:?\s*([\s\S]*?)\s*(?:Total Progress|Recommendations?\s*:)/i),
+          finding: g(/Finding\s*:?\s*([\s\S]*?)[\s-]*(?:MPI\s+Result|Acceptance\s+[Cc]riteria)/i),
+          mpi: g(/MPI\s+Result\s*:?\s*([\s\S]*?)[\s-]*Acceptance\s+[Cc]riteria/i),
+          acceptance: g(/Acceptance\s+Criteria\s*:?\s*([\s\S]*?)\s*(?:Total\s+Progress|Recommendations?\s*:)/i),
           recommendation: g(/Recommendations?\s*:?\s*([\s\S]*)/i),
         });
       }
