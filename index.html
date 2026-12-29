@@ -8884,7 +8884,7 @@
                 ['rca','🔎 RCA'],
                 ['pemasangan','🔧 Pemasangan'],
               ].map(([id, lbl]) => `
-                <button onclick="state.equipmentDetailTab='${id}'; renderDetailTab(window.__currentEq)"
+                <button data-tab="${id}" onclick="state.equipmentDetailTab='${id}'; renderDetailTab(window.__currentEq)"
                   class="px-4 py-3 text-sm font-medium whitespace-nowrap ${state.equipmentDetailTab===id ? 'border-b-2 border-safety text-safety bg-safety/5' : 'text-slate-600 hover:text-navy'}">
                   ${lbl}
                 </button>
@@ -10625,9 +10625,10 @@
       // Re-render tabs bar to update active state
       const parent = c.parentElement.querySelector('.flex.border-b');
       if (parent) {
-        parent.querySelectorAll('button').forEach((btn, i) => {
-          const ids = ['info','air','maintenance','sos','sertifikasi','dokumen','inspeksi','history','stress','fmea','rca','pemasangan'];
-          btn.className = `px-4 py-3 text-sm font-medium whitespace-nowrap ${state.equipmentDetailTab===ids[i] ? 'border-b-2 border-safety text-safety bg-safety/5' : 'text-slate-600 hover:text-navy'}`;
+        // Cocokkan lewat data-tab, BUKAN urutan index — sejak tab AIR disembunyikan (AIR_AKTIF=false,
+        // 10 Des 2026) urutan bergeser 1 sehingga highlight jatuh ke tab sebelah (fix 29 Des 2026).
+        parent.querySelectorAll('button[data-tab]').forEach(btn => {
+          btn.className = `px-4 py-3 text-sm font-medium whitespace-nowrap ${state.equipmentDetailTab===btn.dataset.tab ? 'border-b-2 border-safety text-safety bg-safety/5' : 'text-slate-600 hover:text-navy'}`;
         });
       }
       switch (state.equipmentDetailTab) {
